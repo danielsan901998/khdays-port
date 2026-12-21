@@ -34,6 +34,18 @@ static __inline khdays_function_pointer khdays_host_function(khdays_ref referenc
     return reference ? khdays_function(reference) : (khdays_function_pointer)0;
 }
 
+/* Where the rewrite puts the port's record tables: MSVC allocates to a named section, GCC/Clang an
+ * attribute section of the same name (the build's linker fragment on Linux keeps each family's
+ * $a/$m/$z sections one run, sentinels first and last -- the files that iterate them do not care
+ * which platform placed them). compat/khdays_win32.h defines it identically for host files. */
+#ifndef KHDAYS_ALLOCATE
+#if defined(_WIN32)
+#define KHDAYS_ALLOCATE(section) __declspec(allocate(section))
+#else
+#define KHDAYS_ALLOCATE(section) __attribute__((used, section(section)))
+#endif
+#endif
+
 /* A function reference the build numbers (one with no DS address: a static
  * function, the port's), and its native function: in section .khfr$m. */
 #pragma pack(push, 8) /* as runtime/core/window.c reads them, whatever the files' packing */

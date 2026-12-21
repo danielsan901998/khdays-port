@@ -1,11 +1,15 @@
 /* Forced include for the decompilation's sources as the rewrite
- * preprocesses them (port/tools/references, MSVC). It only papers over
- * compiler dialect; nothing here changes what the game code does. */
+ * preprocesses them (port/tools/references): MSVC on Windows, clang or gcc
+ * elsewhere. It only papers over compiler dialect; nothing here changes what
+ * the game code does. */
 #ifndef KHDAYS_DECOMP_COMPAT_H
 #define KHDAYS_DECOMP_COMPAT_H
 
-/* GCC/mwcc attributes (alignment hints) have no MSVC C spelling here. */
+#if defined(_WIN32)
+/* GCC/mwcc attributes (alignment hints) have no MSVC C spelling here. Elsewhere the preprocessor's
+ * own dialect carries them, and preprocess.py strips them for the parser as it does everywhere. */
 #define __attribute__(x)
+#endif
 
 /* The ARM `clz` the decomp spells as `asm { clz x, x }` (prepare.py rewrites
  * it to this). */
@@ -25,7 +29,9 @@ static __inline unsigned int khdays_clz(unsigned int x)
 /* Game data lives at its DS address (prepare.py): each initialised object's initializer is kept as
  * `<name>__khdays_init` and listed in section .khdi, which the runtime copies into place when the
  * object's module (-1 static, -2 ITCM, -3 DTCM, an overlay's id; -4 the data area) is loaded. */
-/* Laid out the same in the game's files (/Zp4) and the runtime's. */
+/* Laid out the same everywhere: packed 8 here whatever a translation unit's own packing (the
+ * rewritten files' prelude packs 4, as /Zp4 does on Windows), so runtime/core/data_init.c and the
+ * records agree. */
 #pragma pack(push, 8)
 struct khdays_data_init {
     unsigned int address;
@@ -34,20 +40,35 @@ struct khdays_data_init {
     int module;
 };
 #pragma pack(pop)
+
+#if defined(_WIN32)
 #pragma section(".khdi$m", read, write)
 #define KHDAYS_DATA_INIT(name, module)                                                                                 \
     __declspec(allocate(".khdi$m")) struct khdays_data_init khdays_init_##name = {                                     \
         (unsigned int)&name, (const void *)&name##__khdays_init, sizeof(name##__khdays_init), module};
+#else
+/* Elsewhere the section is an attribute's; port/CMakeLists.txt hands the linker a fragment that
+ * keeps .khdi$a/$m/$z one run, sentinels first and last (runtime/core/data_init.c iterates them). */
+#define KHDAYS_DATA_INIT(name, module)                                                                                 \
+    __attribute__((used, section(".khdi$m"))) struct khdays_data_init khdays_init_##name = {                           \
+        (unsigned int)&name, (const void *)&name##__khdays_init, sizeof(name##__khdays_init), module};
+#endif
 
 /* A call the decomp's C makes with fewer arguments than the ROM passes, where
  * the missing value is not yet known (prepare.py, port/abi): reaching it
  * stops the game, naming the call. */
 #ifdef __cplusplus
-extern "C"
+extern "C" {
 #endif
-    __declspec(noreturn) void
-    khdays_abi_gap(const char *what);
-#define KHDAYS_ABI_GAP(what) (khdays_abi_gap(what), 0)
+#if defined(_WIN32)
+__declspec(noreturn) void khdays_abi_gap(const char *what);
+#else
+/* preprocess.py strips attributes for the parser (as DECLSPEC does __declspec on Windows). */
+__attribute__((noreturn)) void khdays_abi_gap(const char *what);
+#endif
+#ifdef __cplusplus
+}
+#endif
 
 /* The math unit's and the plain interrupt registers without the trap's
  * fault (runtime/core/io.h): prepare.py rewrites the decomp's casts of their

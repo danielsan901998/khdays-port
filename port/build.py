@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Build the native Windows (x64) executable: prepare.py into build/port/gen-x64, then
-port/CMakeLists.txt with Ninja in Visual Studio's x64 environment, into build/port/obj-x64 (Debug),
-obj-release-x64 (Release) or obj-asan-x64 (--asan: AddressSanitizer on the port's own code).
+"""Build the native executable (x64): prepare.py into build/port/gen-x64, then port/CMakeLists.txt
+with Ninja -- on Windows in Visual Studio's x64 environment, elsewhere with the system C compiler --
+into build/port/obj-x64 (Debug), obj-release-x64 (Release) or obj-asan-x64 (--asan: AddressSanitizer
+on the port's own code).
   python port/build.py [--config Debug|Release] [--asan] [--jobs N]
 """
 
@@ -53,7 +54,10 @@ def vcvarsall() -> Path:
 
 
 def msvc_env(arch: str = "x64") -> dict[str, str]:
-    """The Visual Studio environment that builds for `arch` (vcvarsall's name)."""
+    """The environment that builds for `arch`: Visual Studio's on Windows (vcvarsall's name), the
+    process' own elsewhere -- there the system C compiler is what builds."""
+    if os.name != "nt":
+        return dict(os.environ)
     out = subprocess.run(f'"{vcvarsall()}" {arch} >nul && set', shell=True, capture_output=True, text=True, check=True)
     env = dict(line.split("=", 1) for line in out.stdout.splitlines() if "=" in line)
     env["VSLANG"] = "1033"  # English diagnostics
@@ -78,7 +82,8 @@ def oem_console() -> int:
 
 def check_header_tracking(obj: Path, env: dict[str, str]) -> None:
     """Warn when ninja recorded no header for one of the port's own files."""
-    target = "CMakeFiles/khdays-native.dir/runtime/display/display.c.obj"
+    suffix = ".obj" if os.name == "nt" else ".o"
+    target = f"CMakeFiles/khdays-native.dir/runtime/display/display.c{suffix}"
     ninja = shutil.which("ninja", path=env.get("Path") or env.get("PATH"))
     if ninja is None:
         return
@@ -144,10 +149,12 @@ def build_tree(args: argparse.Namespace, gen: Path, obj: Path) -> int:
         "Ninja",
         f"-DCMAKE_BUILD_TYPE={args.config}",
         f"-DKHDAYS_GEN={gen}",
-        "-DCMAKE_C_COMPILER=cl",
-        "-DCMAKE_CXX_COMPILER=cl",
-        # SDL3 is fetched into each build directory (port/CMakeLists.txt
-        # pins the release); drop a source directory an older cache kept.
+    ]
+    if os.name == "nt":
+        configure += ["-DCMAKE_C_COMPILER=cl", "-DCMAKE_CXX_COMPILER=cl"]
+    # SDL3 is fetched into each build directory (port/CMakeLists.txt
+    # pins the release); drop a source directory an older cache kept.
+    configure += [
         "-UFETCHCONTENT_SOURCE_DIR_SDL3",
         f"-DKHDAYS_ASAN={'ON' if args.asan else 'OFF'}",
     ]

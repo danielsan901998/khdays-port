@@ -1,6 +1,7 @@
-"""A source of the game's side preprocessed as the build compiles it (MSVC's preprocessor, the target's
-includes, definitions and forced include, line markers kept), MSVC's dialect mapped to ISO C for the
-parser; of the pragmas, pack and optimize stay.
+"""A source of the game's side preprocessed as the build compiles it (the platform's preprocessor --
+MSVC's on Windows, clang or gcc elsewhere -- with the target's includes, definitions and forced
+include, line markers kept), its dialect mapped to ISO C for the parser; of the pragmas, pack and
+optimize stay.
 """
 
 from __future__ import annotations
@@ -8,12 +9,15 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 PORT = ROOT / "port"
 DECOMP = ROOT / "external" / "khdays-decomp"
+
+WINDOWS = sys.platform == "win32"
 
 
 def decomp_defines() -> list[str]:
@@ -40,7 +44,14 @@ class Flags:
         )
 
     def arguments(self) -> list[str]:
-        return [f"/I{p}" for p in self.includes] + [f"/D{d}" for d in self.defines] + [f"/FI{p}" for p in self.forced]
+        if WINDOWS:
+            return [f"/I{p}" for p in self.includes] + [f"/D{d}" for d in self.defines] + [
+                f"/FI{p}" for p in self.forced
+            ]
+        args = [f"-I{p}" for p in self.includes] + [f"-D{d}" for d in self.defines]
+        for p in self.forced:  # clang and gcc take the file as its own argument here
+            args += ["-include", str(p)]
+        return args
 
 
 PRAGMA = re.compile(r"^[ \t]*#[ \t]*pragma\b(?![ \t]+(?:pack|optimize)\b).*$", re.M)
@@ -50,12 +61,45 @@ INT64 = re.compile(r"\b__int64\b")
 # C's own calling convention, written out (prepare.py's C of the decomp's
 # C++); any other one is no ISO C, and stops the parser
 CDECL = re.compile(r"\b__cdecl\b")
+# GCC/Clang's attributes (the mwcc heritage's alignment hints): on Windows compat/decomp_compat.h
+# defines them away before the preprocessor writes them out; elsewhere they are stripped here, so
+# what the parser sees is the same dialect on both platforms. The parentheses nest (`aligned(32)`
+# inside `((...))`), so a lazy regex would stop at the inner one's closing paren and leave an extra
+# behind: walk the depth instead.
+def _strip_attributes(text: str) -> str:
+    out = []
+    i = 0
+    while True:
+        j = text.find("__attribute__", i)
+        if j < 0:
+            break
+        k = j + len("__attribute__")
+        while k < len(text) and text[k].isspace():
+            k += 1
+        out.append(text[i:j])
+        if k >= len(text) or text[k] != "(":  # not a use of the attribute after all
+            i = j + len("__attribute__")
+            continue
+        depth = 0
+        while k < len(text):
+            c = text[k]
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            k += 1
+        i = k + 1  # past the attribute's own closing paren
+    out.append(text[i:])
+    return "".join(out)
 
 
 def iso_dialect(text: str) -> str:
-    """MSVC's dialect in the preprocessed text mapped to ISO C for the parser."""
+    """The preprocessor's dialect in the text mapped to ISO C for the parser."""
     text = PRAGMA.sub("", text)
     text = DECLSPEC.sub("", text)
+    text = _strip_attributes(text)
     text = INLINE.sub("inline", text)
     text = CDECL.sub("", text)
     return INT64.sub("long long", text)
@@ -66,16 +110,27 @@ class PreprocessError(Exception):
 
 
 def compiler(env: dict[str, str]) -> str:
-    cl = shutil.which("cl", path=env.get("PATH") or env.get("Path"))
-    if cl is None:
-        raise PreprocessError("no cl in the Visual Studio environment")
-    return cl
+    if WINDOWS:
+        cl = shutil.which("cl", path=env.get("PATH") or env.get("Path"))
+        if cl is None:
+            raise PreprocessError("no cl in the Visual Studio environment")
+        return cl
+    for name in ("clang", "gcc", "cc"):
+        found = shutil.which(name)
+        if found is not None:
+            return found
+    raise PreprocessError("no C preprocessor: install clang or gcc")
 
 
 def preprocess(source: Path, flags: Flags, env: dict[str, str], cl: str | None = None, raw: bool = False) -> str:
     """`source` preprocessed (line markers kept), in ISO C's dialect -- or as
     the preprocessor wrote it, `raw`."""
-    args = [cl or compiler(env), "/nologo", "/E", "/Zp4"] + flags.arguments()
+    if WINDOWS:
+        args = [cl or compiler(env), "/nologo", "/E", "/Zp4"] + flags.arguments()
+    else:
+        # The packing of the game's structs is emit.py's business (its prelude packs 4, as
+        # /Zp4 does on Windows); here only the parser's view matters.
+        args = [cl or compiler(env), "-E", "-std=gnu17"] + flags.arguments()
     if source.suffix == ".cpp":
         raise PreprocessError(f"{source}: C++ is not the type pass's")
     r = subprocess.run(

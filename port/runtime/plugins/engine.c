@@ -104,10 +104,16 @@ typedef struct {
     void *unused;
 } RouteRecord;
 
+#if defined(_WIN32)
 #pragma section(".khrt$a", read)
 #pragma section(".khrt$z", read)
 __declspec(allocate(".khrt$a")) static const RouteRecord first_route = {0};
 __declspec(allocate(".khrt$z")) static const RouteRecord last_route = {0};
+#else
+/* The build's linker fragment (port/CMakeLists.txt) keeps these and every .khrt$m record one run. */
+__attribute__((used, section(".khrt$a"))) static const RouteRecord first_route = {0};
+__attribute__((used, section(".khrt$z"))) static const RouteRecord last_route = {0};
+#endif
 
 static RouteRecord *routes;
 static size_t route_count;

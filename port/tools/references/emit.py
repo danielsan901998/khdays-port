@@ -33,9 +33,12 @@ REF = "khdays_ref"
 PRELUDE = """/* Rewritten by port/tools/references: every pointer of the
  * game's side a 4-byte reference, the DS address it had. */
 #include "khdays_references.h"
+#pragma pack(push, 4) /* as /Zp4 lays the game out (docs/BUILD.md); records packed 8 keep their own pragma */
+#if defined(_WIN32)
 #pragma section(".khdi$m", read, write)
 #pragma section(".khfr$m", read)
 #pragma section(".khrt$m", read)
+#endif
 """
 
 # The module number of the data area's records (runtime/core/data_init.c): copied
@@ -386,7 +389,7 @@ class Emitter(c_generator.CGenerator):
     @staticmethod
     def record(key: str, image: str) -> str:
         return (
-            f'__declspec(allocate(".khdi$m")) struct khdays_data_init khdays_place_{key} = '
+            f'KHDAYS_ALLOCATE(".khdi$m") struct khdays_data_init khdays_place_{key} = '
             f"{{KHDAYS_DATA({key}), &{image}, sizeof({image}), {DATA_AREA_MODULE}}}"
         )
 
@@ -1002,7 +1005,7 @@ class Emitter(c_generator.CGenerator):
         if address is None:
             raise EmitFailure(n, "a data record for an object with no place")
         rest = ", ".join(self.plain.visit(e) for e in exprs[1:])
-        return f'__declspec(allocate(".khdi$m")) struct khdays_data_init {n.name} = {{{address}, {rest}}}'
+        return f'KHDAYS_ALLOCATE(".khdi$m") struct khdays_data_init {n.name} = {{{address}, {rest}}}'
 
     def visit_Typedef(self, n):
         chain = self.once(n.type, n.name)
@@ -1122,7 +1125,7 @@ class Emitter(c_generator.CGenerator):
             + head.replace(f"{name}(", f"(*khdays_route_{name})(", 1)
             + f" = khdays_impl_{name};\n"
             + f"{head}\n{body}"
-            + f'__declspec(allocate(".khrt$m")) const struct khdays_route_record khdays_route_record_{name} = '
+            + f'KHDAYS_ALLOCATE(".khrt$m") const struct khdays_route_record khdays_route_record_{name} = '
             f'{{"{name}", (void **)&khdays_route_{name}, (void *)khdays_impl_{name}}};\n'
         )
 
@@ -1130,7 +1133,7 @@ class Emitter(c_generator.CGenerator):
         """The native function of each function reference the build numbers
         (runtime/core/window.c builds its table from these)."""
         return "".join(
-            f'__declspec(allocate(".khfr$m")) const struct khdays_function_record '
+            f'KHDAYS_ALLOCATE(".khfr$m") const struct khdays_function_record '
             f"khdays_function_{key}_{self.file_key} = {{KHDAYS_FREF({key}), (khdays_function_pointer){name}}};\n"
             for key, name in sorted(self.frefs.items())
         )

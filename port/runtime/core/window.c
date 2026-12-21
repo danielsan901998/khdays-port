@@ -58,10 +58,16 @@ typedef struct {
     khdays_function_pointer function;
 } FunctionRecord;
 
+#if defined(_WIN32)
 #pragma section(".khfr$a", read)
 #pragma section(".khfr$z", read)
 __declspec(allocate(".khfr$a")) static const FunctionRecord first_function = {0, 0};
 __declspec(allocate(".khfr$z")) static const FunctionRecord last_function = {0, 0};
+#else
+/* The build's linker fragment (port/CMakeLists.txt) keeps these and every .khfr$m record one run. */
+__attribute__((used, section(".khfr$a"))) static const FunctionRecord first_function = {0, 0};
+__attribute__((used, section(".khfr$z"))) static const FunctionRecord last_function = {0, 0};
+#endif
 
 static FunctionRecord *numbered;
 static size_t numbered_count;
