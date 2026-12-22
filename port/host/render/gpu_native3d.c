@@ -758,7 +758,13 @@ int khdays_native3d_prepare(const KhdaysG3dList *list, int count, int32_t hidden
             return 0;
         }
     }
-    if ((frame->disp3dcnt & 0x4000u) && rears[outputs] == NULL && (rears[outputs] = make_full(0, outputs)) == NULL) {
+    /* The rear plane's triangle too when raster3d.hlsl resumes from here (OUT_DEPTH): the R32_UINT depth24
+     * target is cleared with a float clear value outside [0,1], which Vulkan leaves undefined for integer
+     * attachments — what came back read as the float's bits masked to 24, zero for the rear depths that are
+     * powers of two, so raster3d's `depth < px.depth` gate skipped whole pictures. native3d_rear.hlsl writes
+     * depth24 (and every other target in `outputs`) exactly as these clears would, on every platform */
+    if (((frame->disp3dcnt & 0x4000u) || (outputs & OUT_DEPTH)) && rears[outputs] == NULL &&
+        (rears[outputs] = make_full(0, outputs)) == NULL) {
         return 0;
     }
     if (!make_targets(frame->width, frame->height)) {
@@ -825,6 +831,11 @@ void khdays_native3d_draw(SDL_GPUCommandBuffer *cmd, const KhdaysNative3dFrame *
     pr.to_clip[2] = -2.0f * (float)frame->scale / (float)frame->height;
     pr.to_clip[3] = 1.0f;
     memcpy(pr.toon, frame->toon, sizeof(pr.toon));
+    /* The rear plane's triangle below is drawn whenever its outputs are needed (the clear image case or a
+     * resumed raster3d pass reading depth24), and it writes every target in `outputs` exactly as these
+     * clears would — so nothing is cleared then: an R32_UINT attachment's float clear value is undefined
+     * outside [0,1] on some drivers (khdays_native3d_prepare) */
+    const int rear = (frame->disp3dcnt & 0x4000u) != 0u || (outputs & OUT_DEPTH) != 0u;
     {
         /* the rear plane: the clear colour, depth and polygon ID as the targets' clear values (the clear image
          * drawn instead) */
@@ -841,8 +852,7 @@ void khdays_native3d_draw(SDL_GPUCommandBuffer *cmd, const KhdaysNative3dFrame *
         for (int i = 0; i < TARGETS; ++i) {
             colours[i].texture = target[i];
             const int written = (target_output[i] & ~outputs) == 0;
-            colours[i].load_op =
-                written && !(frame->disp3dcnt & 0x4000u) ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_DONT_CARE;
+            colours[i].load_op = written && !rear ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_DONT_CARE;
             colours[i].store_op = written ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
             colours[i].cycle = true;
         }
@@ -880,7 +890,7 @@ void khdays_native3d_draw(SDL_GPUCommandBuffer *cmd, const KhdaysNative3dFrame *
         binding.offset = 0;
         SDL_BindGPUVertexStorageBuffers(pass, 0, buffers, 4);
         SDL_BindGPUFragmentStorageBuffers(pass, 0, buffers, 4);
-        if (frame->disp3dcnt & 0x4000u) {
+        if (rear) {
             bound = rears[outputs];
             SDL_BindGPUGraphicsPipeline(pass, bound);
             SDL_SetGPUStencilReference(pass, (Uint8)((frame->clear_color >> 24) & 63u));

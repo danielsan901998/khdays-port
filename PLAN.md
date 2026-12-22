@@ -53,10 +53,10 @@ Done and verified on Linux (gcc 15.2 / clang 21, Ubuntu 26.04):
   (SetFileAttributesA, RemoveDirectoryA, GetCurrentProcessId, _BitScanReverse).
 - **Build**: full green — ~150 targets, zero errors (`port/build.py`, gcc 15.2; Release/ASan configs
   also build).
-- **ctest**: 112/118 pass. `khdays-walk` and `khdays-render` skip (need a display / extracted game
-  data). `khdays-kh2-gpu` fails — root-caused below, fix designed but deliberately not applied yet.
+- **ctest**: green after the khdays-kh2-gpu fix below — 116 pass, 0 fail; `khdays-walk` and
+  `khdays-render` skip (need a display / extracted game data).
 
-### khdays-kh2-gpu: root cause found (fix pending)
+### khdays-kh2-gpu: root cause found & fixed
 
 Symptom: in `scene_blending()`, sequence polygons vanish entirely (all 4096 px stay at the rear-plane
 clear colour) for exactly `clear_depth ∈ {0, 1, 16, 4096}` — a value-specific trigger, not wbuffer,
@@ -73,19 +73,16 @@ raster3d.hlsl then resumes (`resume=native`, `out.cycle=!native`) and its gate `
 skips the whole polygon. D3D12 converts the clear sanely, hence Windows-only failure; three Vulkan
 drivers (llvmpipe/Intel/NVIDIA) agree byte-for-byte.
 
-Planned fix — host-only, no shader rebuild needed (dxc/spirv-cross are Windows-only toolchain and
+Fix — host-only, no shader rebuild needed (dxc/spirv-cross are Windows-only toolchain and
 unavailable here): draw the existing full-screen `native3d_rear.hlsl` triangle — which writes
-`depth24 = r.depth` exactly, plus DS/stencil values identical to the render-pass clears — whenever
-`outputs & OUT_DEPTH`, not only for `disp3dcnt & 0x4000`; make those targets DONT_CARE instead of
-CLEAR. Bit-identical output on Windows (the triangle ≡ the clear values by construction), correct
-depth on Vulkan. Sites: gpu_native3d.c prepare (~line 761, `rears[outputs]` creation) and draw
-(~lines 845 load_op + ~884 the triangle draw). Prediction to verify after the fix: cd=4 also failed
-before (same even-exponent rule) and all swept values pass after.
+`depth24 = r.depth` exactly, plus DS/stencil values identical to the render-pass clears (`rear_plane_at`
+returns the same alpha/depth/fog the host encodes) — whenever `outputs & OUT_DEPTH`, not only for
+`disp3dcnt & 0x4000`; those targets go DONT_CARE instead of CLEAR. Bit-identical output on Windows (the
+triangle ≡ the clear values by construction), correct depth on Vulkan. Applied in gpu_native3d.c: a
+`rear` flag in `khdays_native3d_draw` gates load_op and the triangle draw; prepare creates
+`rears[outputs]` under the same condition. Verified: khdays-kh2-gpu-test passes in full, ctest 100%.
 
 Remaining for a working port:
-- Apply the gpu_native3d.c rear-triangle fix above and re-run ctest to green (the temporary debug
-  edits — probe block in tests/kh2_sequence_gpu_test.cpp, `-ffp-contract=off` EXPERIMENT flags in
-  port/CMakeLists.txt — have been reverted);
 - Vulkan validation noise: generated SPIR-V carries version 1.3 under vulkan1.0 semantics
   (`VUID-VkShaderModuleCreateInfo-pCode-08737`) — needs the dxc/spirv-cross toolchain (Windows) or a
   version-word patch in build_shaders.py;
@@ -149,9 +146,8 @@ Remaining for a working port:
 - [x] configure + build `khdays-native` and all test targets — full green (~150 targets, zero errors)
 - [x] port the process-spawning/net integration tests off Win32 (`net_test.c`, `server_test.c`,
       `save_test.c`: fork/execv/waitpid; POSIX `select()` gets real nfds where Winsock ignored 0)
-- [ ] `ctest` headless-safe subset green — 112/118 now: walk/render skip (display / extracted data),
-      khdays-kh2-gpu failing with root cause + fix designed in Status; apply the fix, revert the
-      temporary probe/experiment edits, re-run to green
+- [x] `ctest` headless-safe subset green — 116/118 pass (walk/render skip: display / extracted data);
+      khdays-kh2-gpu root-caused and fixed in Status (Vulkan integer-attachment clear)
 - [x] smoke-run without the ROM: the HD backend was driven end-to-end against generated media instead (`tools/extract_data.py` needs the ROM, not available here)
 
 ### Out of scope (noted, not done)
