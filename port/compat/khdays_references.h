@@ -44,7 +44,9 @@ static __inline khdays_function_pointer khdays_host_function(khdays_ref referenc
 #else
 /* The parameter is not named "section": the attribute's own name would be substituted too,
  * and a macro replaces every occurrence of its parameters. */
-#define KHDAYS_ALLOCATE(sect) __attribute__((used, section(sect)))
+/* aligned(8): without it GCC gives attribute sections a larger alignment (16 here), padding records
+ * apart; the iterators walk them one sizeof after another. */
+#define KHDAYS_ALLOCATE(sect) __attribute__((used, section(sect), aligned(8)))
 #endif
 #endif
 

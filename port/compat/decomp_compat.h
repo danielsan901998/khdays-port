@@ -49,8 +49,10 @@ struct khdays_data_init {
 #else
 /* Elsewhere the section is an attribute's; port/CMakeLists.txt hands the linker a fragment that
  * keeps .khdi$a/$m/$z one run, sentinels first and last (runtime/core/data_init.c iterates them). */
+/* aligned(8): GCC otherwise gives attribute sections a larger alignment (16 here), which pads the
+ * 24-byte records apart and breaks data_init.c's ++entry iteration; pack them one after another. */
 #define KHDAYS_DATA_INIT(name, module)                                                                                 \
-    __attribute__((used, section(".khdi$m"))) struct khdays_data_init khdays_init_##name = {                           \
+    __attribute__((used, section(".khdi$m"), aligned(8))) struct khdays_data_init khdays_init_##name = {              \
         (unsigned int)&name, (const void *)&name##__khdays_init, sizeof(name##__khdays_init), module};
 #endif
 

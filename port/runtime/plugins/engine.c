@@ -111,8 +111,8 @@ __declspec(allocate(".khrt$a")) static const RouteRecord first_route = {0};
 __declspec(allocate(".khrt$z")) static const RouteRecord last_route = {0};
 #else
 /* The build's linker fragment (port/CMakeLists.txt) keeps these and every .khrt$m record one run. */
-__attribute__((used, section(".khrt$a"))) static const RouteRecord first_route = {0};
-__attribute__((used, section(".khrt$z"))) static const RouteRecord last_route = {0};
+__attribute__((used, section(".khrt$a"), aligned(8))) static const RouteRecord first_route = {0};
+__attribute__((used, section(".khrt$z"), aligned(8))) static const RouteRecord last_route = {0};
 #endif
 
 static RouteRecord *routes;

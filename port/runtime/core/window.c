@@ -65,8 +65,8 @@ __declspec(allocate(".khfr$a")) static const FunctionRecord first_function = {0,
 __declspec(allocate(".khfr$z")) static const FunctionRecord last_function = {0, 0};
 #else
 /* The build's linker fragment (port/CMakeLists.txt) keeps these and every .khfr$m record one run. */
-__attribute__((used, section(".khfr$a"))) static const FunctionRecord first_function = {0, 0};
-__attribute__((used, section(".khfr$z"))) static const FunctionRecord last_function = {0, 0};
+__attribute__((used, section(".khfr$a"), aligned(8))) static const FunctionRecord first_function = {0, 0};
+__attribute__((used, section(".khfr$z"), aligned(8))) static const FunctionRecord last_function = {0, 0};
 #endif
 
 static FunctionRecord *numbered;

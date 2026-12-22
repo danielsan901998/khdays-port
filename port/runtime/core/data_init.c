@@ -16,8 +16,8 @@ __declspec(allocate(".khdi$z")) static struct khdays_data_init last_marker = {0,
 #else
 /* The build's linker fragment (port/CMakeLists.txt) keeps these and every .khdi$m record one run,
  * sentinels first and last; the iteration below skips whatever padding a linker leaves between. */
-__attribute__((used, section(".khdi$a"))) static struct khdays_data_init first_marker = {0, 0, 0, 0};
-__attribute__((used, section(".khdi$z"))) static struct khdays_data_init last_marker = {0, 0, 0, 0};
+__attribute__((used, section(".khdi$a"), aligned(8))) static struct khdays_data_init first_marker = {0, 0, 0, 0};
+__attribute__((used, section(".khdi$z"), aligned(8))) static struct khdays_data_init last_marker = {0, 0, 0, 0};
 #endif
 
 void khdays_overlay_started(int id);

@@ -928,8 +928,10 @@ static inline int MultiByteToWideChar(unsigned code_page, unsigned flags, const 
 #if defined(_WIN32)
 #define KHDAYS_ALLOCATE(sect) __declspec(allocate(sect))
 #else
-/* Not "section" as the parameter: the attribute's own name would be substituted too. */
-#define KHDAYS_ALLOCATE(sect) __attribute__((used, section(sect)))
+/* Not "section" as the parameter: the attribute's own name would be substituted too.
+ * aligned(8): without it GCC gives attribute sections a larger alignment (16 here), padding
+ * records apart; the iterators walk them one sizeof after another. */
+#define KHDAYS_ALLOCATE(sect) __attribute__((used, section(sect), aligned(8)))
 #endif
 #endif
 
