@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import ntpath
 import os
 import re
 import shutil
@@ -212,8 +213,12 @@ def mark_step(state: dict[str, Any], step: str, inputs: dict[str, Any], **more: 
 
 
 def same_folder(a: str, b: str) -> bool:
-    """Whether two folder paths name the same folder, as Windows compares them (case, separators)."""
-    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+    """Whether two folder paths name the same folder, as Windows compares them (case, separators).
+    Off Windows the installer's records are still Windows paths: compare them the way ntpath would,
+    so a record read back on another host matches what was written there."""
+    if os.name == "nt":
+        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+    return ntpath.normcase(ntpath.normpath(a)) == ntpath.normcase(ntpath.normpath(b))
 
 
 def hd_made(state: dict[str, Any], step: str, folders: dict[str, str], made: Path) -> bool:

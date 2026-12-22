@@ -7,6 +7,7 @@ extern "C" {
 #include "../ui/parts.h"
 #include "../runtime/scripts/game_link.h"
 }
+#include "khdays_win32.h" /* _putenv_s off MSVC (compat/khdays_win32.h) */
 #include <array>
 #include <algorithm>
 #include <cstdlib>

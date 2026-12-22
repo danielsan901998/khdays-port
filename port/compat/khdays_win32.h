@@ -86,6 +86,10 @@ typedef uint64_t ULONGLONG;
 #define MAX_PATH 260
 #endif
 
+#ifndef ERROR_INSUFFICIENT_BUFFER
+#define ERROR_INSUFFICIENT_BUFFER 122 /* as Windows reports it; shown, not raised */
+#endif
+
 /* Win32's LARGE_INTEGER: the whole 64 bits, or its two halves. */
 typedef union large_integer {
     int64_t QuadPart;
@@ -247,6 +251,12 @@ static inline ULONGLONG GetTickCount64(void)
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     return (ULONGLONG)now.tv_sec * 1000ull + (ULONGLONG)now.tv_nsec / 1000000ull;
+}
+
+/* The 32-bit wrap of GetTickCount64 (save_test seeds srand with it): as Win32's, from boot. */
+static inline DWORD GetTickCount(void)
+{
+    return (DWORD)GetTickCount64();
 }
 
 static inline void Sleep(DWORD dwMilliseconds)
@@ -557,27 +567,6 @@ static inline int fopen_s(FILE **file, const char *filename, const char *mode)
 /* MSVC's one-argument mkdir as POSIX gives it. */
 #define _mkdir(path) mkdir((path), 0777)
 
-/* The current directory (movie_hd_test swaps into a scratch folder): the length Win32 reports, or 0. */
-static inline DWORD GetCurrentDirectoryA(DWORD buffer_length, char *buffer)
-{
-    if (getcwd(buffer, buffer_length) == NULL) {
-        SetLastError((DWORD)errno);
-        return 0;
-    }
-    SetLastError(0);
-    return (DWORD)strlen(buffer);
-}
-
-static inline BOOL SetCurrentDirectoryA(const char *path)
-{
-    if (chdir(path) == 0) {
-        SetLastError(0);
-        return TRUE;
-    }
-    SetLastError((DWORD)errno);
-    return FALSE;
-}
-
 /* strncpy_s as display.c uses it: with _TRUNCATE, copy at most destsz - 1 characters and NUL-terminate.
  * (MSVC's finite-count form fails when src is shorter than count; the port never calls that.) */
 #define _TRUNCATE ((size_t)-1)
@@ -690,6 +679,127 @@ static inline DWORD GetFileAttributesA(const char *path)
     }
     SetLastError(0);
     return S_ISDIR(info.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+}
+
+/* Toggles a file's read-only flag (saveslots_test blocks one commit that way, then restores it):
+ * the mode bits carry the same idea; NORMAL gives the owner its write bit back. */
+static inline BOOL SetFileAttributesA(const char *path, DWORD attrs)
+{
+    struct stat info;
+    if (stat(path, &info) != 0) {
+        SetLastError((DWORD)errno);
+        return FALSE;
+    }
+    mode_t mode = info.st_mode & 07777u;
+    if ((attrs & FILE_ATTRIBUTE_READONLY) != 0) {
+        mode &= ~(mode_t)(S_IWUSR | S_IWGRP | S_IWOTH);
+    } else {
+        mode |= S_IWUSR;
+    }
+    if (chmod(path, mode) != 0) {
+        SetLastError((DWORD)errno);
+        return FALSE;
+    }
+    SetLastError(0);
+    return TRUE;
+}
+
+/* Removes a directory that is empty, as RemoveDirectoryA's is: rmdir with errno in GetLastError. */
+static inline BOOL RemoveDirectoryA(const char *path)
+{
+    if (rmdir(path) == 0) {
+        SetLastError(0);
+        return TRUE;
+    }
+    SetLastError((DWORD)errno);
+    return FALSE;
+}
+
+/* This process's id (saveslots_test names its scratch folder with it): getpid, as a DWORD. */
+static inline DWORD GetCurrentProcessId(void)
+{
+    return (DWORD)getpid();
+}
+
+/* MSVC's most-significant-set-bit scan (textures.c's block_of): the builtin is x86's bsr itself.
+ * FALSE when there is no set bit, as the intrinsic reports; *index keeps its value then. */
+static inline BOOL _BitScanReverse(unsigned long *index, unsigned long mask)
+{
+    if (mask == 0) {
+        return FALSE;
+    }
+    *index = (unsigned long)(63 - __builtin_clzl(mask)); /* unsigned long is 64 bits here */
+    SetLastError(0);
+    return TRUE;
+}
+
+/* The current directory (movie_hd_test swaps into a scratch folder): the length Win32 reports, or 0. */
+static inline DWORD GetCurrentDirectoryA(DWORD buffer_length, char *buffer)
+{
+    if (getcwd(buffer, buffer_length) == NULL) {
+        SetLastError((DWORD)errno);
+        return 0;
+    }
+    SetLastError(0);
+    return (DWORD)strlen(buffer);
+}
+
+static inline BOOL SetCurrentDirectoryA(const char *path)
+{
+    if (chdir(path) == 0) {
+        SetLastError(0);
+        return TRUE;
+    }
+    SetLastError((DWORD)errno);
+    return FALSE;
+}
+
+/* The temporary directory with its separator always there, as Win32's trailing backslash is
+ * (save_test's scratch folder, server_test's log): TMPDIR when set, /tmp otherwise. */
+static inline DWORD GetTempPathA(DWORD buffer_length, char *buffer)
+{
+    const char *dir = getenv("TMPDIR");
+    size_t length;
+    if (dir == NULL || dir[0] == '\0') {
+        dir = "/tmp";
+    }
+    length = strlen(dir);
+    while (length > 1 && dir[length - 1] == '/') {
+        --length;
+    }
+    if (length + 2 > buffer_length) {
+        SetLastError((DWORD)ERROR_INSUFFICIENT_BUFFER);
+        return 0; /* no room for the directory and its separator: callers give themselves room */
+    }
+    memcpy(buffer, dir, length);
+    buffer[length] = '/';
+    buffer[length + 1] = '\0';
+    SetLastError(0);
+    return (DWORD)(length + 1);
+}
+
+/* Removes a file that may or may not be there (server_test's log, save_test's scratch): success as
+ * long as nothing of it is left, FALSE only when the removal itself fails. */
+static inline BOOL DeleteFileA(const char *path)
+{
+    if (unlink(path) == 0 || errno == ENOENT) {
+        SetLastError(0);
+        return TRUE;
+    }
+    SetLastError((DWORD)errno);
+    return FALSE;
+}
+
+/* Sets an environment variable for this process and its children (the tests' knobs): setenv(3)
+ * with overwrite, as Win32's does. */
+static inline BOOL SetEnvironmentVariableA(const char *name, const char *value)
+{
+    if (setenv(name, value, 1) == 0) {
+        SetLastError(0);
+        return TRUE;
+    }
+    SetLastError((DWORD)errno);
+    return FALSE;
 }
 
 /* --- the process and its dialogs ------------------------------------------- */

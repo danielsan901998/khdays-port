@@ -157,7 +157,8 @@ class ScopeHooks(unittest.TestCase):
         }
         found = set()
         for rel, hooks in prepare.UI_HOOKS.items():
-            for name, part, scope, kind in hooks:
+            for hook in hooks:
+                name, part, scope, kind = hook[:4]  # an entry may carry a fifth element: a declaration override
                 if name not in expected:
                     continue
                 self.assertEqual((part, scope, kind), ("text", expected[name], "scope"))
@@ -195,7 +196,8 @@ class ScopeHooks(unittest.TestCase):
         }
         found = set()
         for rel, hooks in prepare.UI_HOOKS.items():
-            for name, part, scope, kind in hooks:
+            for hook in hooks:
+                name, part, scope, kind = hook[:4]  # an entry may carry a fifth element: a declaration override
                 if name not in expected:
                     continue
                 self.assertEqual((part, scope, kind), ("text", expected[name], "scope"))

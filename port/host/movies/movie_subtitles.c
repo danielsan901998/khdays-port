@@ -5,6 +5,8 @@
 
 #include <SDL3/SDL.h>
 
+#include "khdays_win32.h" /* SRWLOCK off Windows (compat/khdays_win32.h) */
+
 #include "../render/png_io.h"
 #include "../../runtime/core/rom.h"
 

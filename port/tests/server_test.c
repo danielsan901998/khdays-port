@@ -9,6 +9,20 @@
 #include <stdlib.h>
 #include <string.h>
 #include "khdays_win32.h"
+#if !defined(_WIN32)
+/* The router's raw sockets: the POSIX names this test already spells, minus Winsock's types. */
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <signal.h>    /* kill in stop_server */
+#include <sys/socket.h>
+#include <sys/wait.h>  /* fork/exec/waitpid */
+typedef int SOCKET;
+#define INVALID_SOCKET (-1)
+static inline int closesocket(SOCKET s)
+{
+    return close(s);
+}
+#endif
 
 #define MAGIC 0x3144484bu
 #define HEADER 16
@@ -227,7 +241,10 @@ static void serve_http(SOCKET c)
         int n;
         FD_ZERO(&set);
         FD_SET(c, &set);
-        if (select(0, &set, NULL, NULL, &wait) <= 0) {
+        /* Winsock ignores the nfds argument; POSIX reads it as "check fds below
+         * nfds", so select(0, ...) would wait out the timeout without ever
+         * reporting c and leave the fd_set untouched (stale FD_ISSET bits). */
+        if (select(c + 1, &set, NULL, NULL, &wait) <= 0) {
             break;
         }
         n = recv(c, request + got, (int)sizeof(request) - 1 - got, 0);
@@ -313,7 +330,8 @@ static DWORD WINAPI router_thread(void *unused)
         }
         FD_ZERO(&set);
         FD_SET(router.http, &set);
-        if (select(0, &set, NULL, NULL, &wait) > 0) {
+        /* nfds must be router.http + 1 here for the same reason as above. */
+        if (select(router.http + 1, &set, NULL, NULL, &wait) > 0) {
             const SOCKET c = accept(router.http, NULL, NULL);
             if (c != INVALID_SOCKET) {
                 serve_http(c);
@@ -344,24 +362,72 @@ static int start_router(void)
     return CreateThread(NULL, 0, router_thread, NULL, 0, NULL) != NULL;
 }
 
+/* The server process this test started: Win32's information block, or its pid. */
+#if defined(_WIN32)
+typedef PROCESS_INFORMATION khdays_process;
+#else
+typedef pid_t khdays_process;
+#endif
+
 /* A server started on `port` with `arguments`, its window's words in
  * `log`. */
 static int start_server(const char *exe, unsigned short port, const char *arguments, const char *log,
-                        PROCESS_INFORMATION *process)
+                        khdays_process *process)
 {
+    DeleteFileA(log);
+#if defined(_WIN32)
     char command[MAX_PATH * 2 + 64];
     STARTUPINFOA startup = {sizeof(startup)};
-    DeleteFileA(log);
     snprintf(command, sizeof(command), "\"%s\" --port %u --log \"%s\" %s", exe, port, log, arguments);
     return CreateProcessA(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, process) != 0;
+#else
+    char number[16], words[256];
+    char *argv[16];
+    int argc = 0;
+    pid_t child;
+    snprintf(number, sizeof(number), "%u", (unsigned int)port);
+    argv[argc++] = (char *)exe;
+    argv[argc++] = "--port";
+    argv[argc++] = number;
+    argv[argc++] = "--log";
+    argv[argc++] = (char *)log;
+    snprintf(words, sizeof(words), "%s", arguments); /* the test's own words: plain, no quoting inside */
+    for (char *word = strtok(words, " "); word != NULL && argc < 15; word = strtok(NULL, " ")) {
+        argv[argc++] = word;
+    }
+    argv[argc] = NULL;
+    child = fork();
+    if (child < 0) {
+        return 0;
+    }
+    if (child == 0) {
+        execv(exe, argv);
+        _exit(127); /* the server's executable could not be started */
+    }
+    *process = child;
+    return 1;
+#endif
 }
 
-static void stop_server(PROCESS_INFORMATION *process)
+static void stop_server(khdays_process *process)
 {
+#if defined(_WIN32)
     TerminateProcess(process->hProcess, 0);
     WaitForSingleObject(process->hProcess, 5000);
     CloseHandle(process->hProcess);
     CloseHandle(process->hThread);
+#else
+    int status;
+    kill(*process, SIGTERM); /* the server ends on its own signal handling */
+    for (int waited_ms = 0; waitpid(*process, &status, WNOHANG) == 0 && waited_ms < 5000;) {
+        usleep(25 * 1000);
+        waited_ms += 25;
+    }
+    if (kill(*process, 0) == 0) { /* still there past the wait: as TerminateProcess's deadline */
+        kill(*process, SIGKILL);
+        waitpid(*process, &status, 0);
+    }
+#endif
 }
 
 /* Whether the server's log has `text` within `ms`. */
@@ -441,7 +507,7 @@ static int flood(const char *exe, const char *log)
     unsigned char body[256], announce[64];
     KhdaysNetAddress server = {0x7f000001u, free_port()};
     KhdaysUdp *host = khdays_host_udp_open(0, 0), *guest = khdays_host_udp_open(0, 0), *flooders[FLOODERS];
-    PROCESS_INFORMATION process;
+    khdays_process process;
     unsigned int token, sent = 0, heard = 0, sequence = 0, random = 12345;
     unsigned long long start, last_heard, longest_gap = 0, registered = 0, held_most, budget, evicted_most;
     unsigned long long flooded = 0; /* the flood's datagrams sent so far */
@@ -564,7 +630,7 @@ static int flood(const char *exe, const char *log)
 
 int main(int argc, char **argv)
 {
-    PROCESS_INFORMATION process;
+    khdays_process process;
     KhdaysNetAddress server = {0x7f000001u, 0};
     char log[MAX_PATH], variable[64], expected[128];
     int result;

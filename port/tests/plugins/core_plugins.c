@@ -10,6 +10,7 @@
 #include <kh/kh_hooks.h>
 #include <kh/kh_services.h>
 
+#include <stdint.h> /* uintptr_t: the pointer below printed as hex, not %p (MSVC's zeros, glibc's "(nil)") */
 #include <stdio.h>
 #include <string.h>
 
@@ -123,9 +124,10 @@ static KhResult start(const KhHost *given)
         int (*routine)(void) = (int (*)(void))engine->routine("TestRoutine", &module);
         const KhRef ref = engine->datum("gTestDatum");
         const int *value = engine->pointer(ref);
-        snprintf(text, sizeof(text), "routine %d in module %d, datum %d, none %p, back %s",
+        snprintf(text, sizeof(text), "routine %d in module %d, datum %d, none %016llx, back %s",
                  routine != NULL ? routine() : -1, (int)module, value != NULL ? *value : -1,
-                 engine->routine("NoSuchRoutine", NULL), engine->reference(value) == ref ? "same" : "other");
+                 (unsigned long long)(uintptr_t)engine->routine("NoSuchRoutine", NULL),
+                 engine->reference(value) == ref ? "same" : "other");
         say(text);
     }
     return KH_OK;

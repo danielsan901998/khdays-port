@@ -521,10 +521,18 @@ static int pickup_owns(void)
 }
 static int obtained_cell(const Canvas *c, const KhdaysBgLayer *l, int x, int y)
 {
-    if (khdays_ui_mission_panel_cell(c->engine, c->bg, x, y) ||
-        (c != &obtained.canvas &&
-         khdays_ui_notification_cell(c->engine, c->bg, (x % l->wt + l->wt) % l->wt, (y % l->ht + l->ht) % l->ht)))
+    if (khdays_ui_mission_panel_cell(c->engine, c->bg, x, y)) {
         return 1;
+    }
+    /* A layer with no tiles has nothing to wrap around or own; the modulo below would divide by
+     * zero on one such layer (hd_text_test's dummy), which traps as surely off Windows. */
+    if (l->wt <= 0 || l->ht <= 0) {
+        return 0;
+    }
+    if (c != &obtained.canvas && khdays_ui_notification_cell(c->engine, c->bg, (x % l->wt + l->wt) % l->wt,
+                                                             (y % l->ht + l->ht) % l->ht)) {
+        return 1;
+    }
     return !obtained.notification && !obtained.sequence && obtained.ready && c != &obtained.canvas && c->engine == 0 &&
            c->bg == 1 && (x % l->wt + l->wt) % l->wt >= 1 && (x % l->wt + l->wt) % l->wt < 9 &&
            (y % l->ht + l->ht) % l->ht >= 8 && (y % l->ht + l->ht) % l->ht < 10;

@@ -93,7 +93,7 @@ static u32 slot_at(int g, int copy)
 int main(int argc, char **argv)
 {
     static u8 chip[0x10000], copy[KHDAYS_SLOT_COPY], back[KHDAYS_SLOT_COPY];
-    char folder[MAX_PATH], path[MAX_PATH + 64];
+    char folder[MAX_PATH + 64], path[MAX_PATH + 64]; /* headroom: temp path plus the pid must fit */
     u8 digest[20];
     const u8 *state;
 

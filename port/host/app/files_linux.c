@@ -80,6 +80,15 @@ int khdays_host_write_file_atomic(const char *path, const void *data, size_t siz
     }
     ok = left == 0 && fsync(fd) == 0;
     close(fd);
+    /* Windows refuses to replace a read-only target (MoveFileExW fails with access denied, and the
+     * saves' commit is told its save failed); rename(2) here does not look at the destination's
+     * mode bits, so check them: an existing file nobody may write stands in for READONLY. */
+    if (ok) {
+        struct stat info;
+        if (stat(path, &info) == 0 && (info.st_mode & 0222) == 0) {
+            ok = 0;
+        }
+    }
     if (ok && rename(temp, path) != 0) {
         ok = 0;
     }

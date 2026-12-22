@@ -3611,8 +3611,19 @@ UI_HOOKS: dict[str, list[tuple[str, str, str, str]]] = {
     "src/engine/TileSurface_AddCanvas.c": [
         ("TileSurface_AddCanvas", "text", "khdays_ui_text_surface_canvas", "follow")
     ],
-    # a canvas's buffer freed: the canvas is gone (ui/text.c khdays_ui_text_freed)
-    "libs/nns/fnd/calls/NNS_FndFreeToExpHeap.c": [("NNS_FndFreeToExpHeap", "text", "khdays_ui_text_freed", "follow")],
+    # a canvas's buffer freed: the canvas is gone (ui/text.c khdays_ui_text_freed). The declaration
+    # override keeps the synthesized extern in step with ui/text.h: NNSFndHeapHandle is a pointer
+    # typedef the references pass rewrites to a bare reference, while emit.py hands the call site
+    # host pointers (khdays_host), so the hooked function's own parameter types would not match.
+    "libs/nns/fnd/calls/NNS_FndFreeToExpHeap.c": [
+        (
+            "NNS_FndFreeToExpHeap",
+            "text",
+            "khdays_ui_text_freed",
+            "follow",
+            "const void *heap, const void *memBlock",
+        )
+    ],
     "libs/nitro/gx/calls/GX_LoadBG0Char.c": [("GX_LoadBG0Char", "text", "khdays_ui_text_chars_a0", "follow")],
     "libs/nitro/gx/calls/GX_LoadBG1Char.c": [("GX_LoadBG1Char", "text", "khdays_ui_text_chars_a1", "follow")],
     "libs/nitro/gx/calls/GX_LoadBG2Char.c": [("GX_LoadBG2Char", "text", "khdays_ui_text_chars_a2", "follow")],
@@ -3671,9 +3682,12 @@ for _function in ("DrawStringShadowed", "DrawNumber3Shadowed", "DrawDescriptionT
     UI_HOOKS[f"src/overlays/screens/ov026_shop/{_name}.c"] = [(_name, "text", "shop", "scope")]
 
 
-def ui_hook(text: str, rel: str, name: str, part: str, port: str, kind: str = "replace") -> str:
+def ui_hook(
+    text: str, rel: str, name: str, part: str, port: str, kind: str = "replace", decl: str = ""
+) -> str:
     """`name`'s definition in `text` split in two: the game's body under a
-    second name, static, and `name` asking `part`'s mode (UI_HOOKS)."""
+    second name, static, and `name` asking `part`'s mode (UI_HOOKS). `decl`,
+    when given, replaces the parameter list of the synthesized port extern."""
     mask = abi_repair.code_mask(text)
     d = abi_repair.find_definition(text, mask, name)
     if d is None:
@@ -3695,7 +3709,8 @@ def ui_hook(text: str, rel: str, name: str, part: str, port: str, kind: str = "r
             "extern void khdays_ui_text_scope_push(const char *scope);\nextern void khdays_ui_text_scope_pop(void);"
         )
     elif kind in ("follow", "around"):
-        told = ([param_text] if param_text not in ("", "void") else []) + (
+        params = decl or param_text
+        told = ([params] if params not in ("", "void") else []) + (
             [] if void else [f"{result_type} khdays_result"]
         )
         port_decl = f"extern void {port}({', '.join(told) or 'void'});"
@@ -5464,11 +5479,42 @@ def rewrite_game(
     outputs, size = rewrite_all(
         jobs, Program(absolute=dict(absolute), functions=functions, game_functions=thunks, dispatched=dispatched), out
     )
+    for path in outputs:
+        p = Path(path)
+        if p.suffix == ".c":
+            text = p.read_text(encoding="utf-8", errors="replace")
+            guarded = guard_inline_emission(text)
+            if guarded != text:
+                p.write_text(guarded, encoding="utf-8")
     return outputs, size
 
 
 def cmake_list(name: str, paths: list[str]) -> str:
     return f"set({name}\n" + "".join(f'    "{p}"\n' for p in paths) + ")\n"
+
+
+# The SDK's helpers are bare `inline` definitions pasted into every wrapper that uses them. C99
+# semantics emit no out-of-line copy of one unless an extern declaration makes it, and at -O0
+# nothing is inlined away -- callers in this file and others need those copies; MSVC instead gives
+# each definition a COMDAT. Declaring the function weak-extern off Windows makes GCC and clang emit
+# a mergeable copy (the declaration must precede the definition for clang), so duplicates across
+# wrappers link as they do on Windows.
+_INLINE_DEF = re.compile(r"^([ \t]*)inline\b(?![^;=]*\bstatic\b)([^;{}]*\([^;{}]*\))\s*\{?\s*$")
+
+
+def guard_inline_emission(text: str) -> str:
+    out_lines: list[str] = []
+    for ln in text.split("\n"):
+        m = _INLINE_DEF.match(ln)
+        if m is None:
+            out_lines.append(ln)
+            continue
+        indent, head = m.group(1), m.group(2)
+        out_lines.append(f"{indent}#if !defined(_WIN32)")
+        out_lines.append(f"{indent}extern __attribute__((weak)) {head};")
+        out_lines.append(f"{indent}#endif")
+        out_lines.append(ln)
+    return "\n".join(out_lines)
 
 
 # The SDK's call wrappers declare a helper extern and then define it static inline further down the
@@ -5477,8 +5523,9 @@ def cmake_list(name: str, paths: list[str]) -> str:
 # extern so only Windows keeps it: the definition below stands alone everywhere else.
 _EXTERN_FN = re.compile(r"^(\s*)extern\s+[^;()=]*?\b(\w+)\s*\([^;]*\)\s*;\s*$")
 _STATIC_DEF = re.compile(r"^\s*(?:inline\s+)?static\s+(?:inline\s+)?[\w][\w \t*]*?\b(\w+)\s*\(")
-# Some wrappers put "static inline" on a line of its own, the definition's name below it.
-_STANDALONE_STATIC = re.compile(r"^\s*(?:inline\s+)?static\s+(?:inline\s+)?$")
+# Some wrappers put "static inline" on a line of its own (in either order), the definition's
+# name below it.
+_STANDALONE_STATIC = re.compile(r"^\s*(?:inline\s+)?static(?:\s+inline)?\s*$")
 _DEF_NAME = re.compile(r"\b(\w+)\s*\(")
 
 
@@ -5556,8 +5603,8 @@ def main() -> int:
             new = transform(text)
             new = font_layout.patch(new, rel)
             file_hooks = hooks.get(Path(rel).stem, []) + FILE_HOOKS.get(rel, [])
-            for ui_name, ui_part, ui_port, ui_kind in UI_HOOKS.get(rel, []):
-                new = ui_hook(new, rel, ui_name, ui_part, ui_port, ui_kind)
+            for ui_spec in UI_HOOKS.get(rel, []):
+                new = ui_hook(new, rel, *ui_spec)
                 ui_hooked.add(rel)
             if file_hooks:
                 for before, after in file_hooks:

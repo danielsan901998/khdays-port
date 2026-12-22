@@ -15,7 +15,8 @@ static Uint64 opened;
 void khdays_mods_log_open(const char *folder)
 {
     static char started[1024] = ""; /* the folder whose log this run started: opened again, it goes on */
-    char path[1024], previous[1024], logs[1024];
+    /* headroom on the two paths: the suffixes must not be truncated off the log names */
+    char path[1024 + 32], previous[1024 + 32], logs[1024];
     khdays_mods_log_close();
     snprintf(logs, sizeof(logs), "%s/logs", folder);
     snprintf(path, sizeof(path), "%s/mods.log", logs);

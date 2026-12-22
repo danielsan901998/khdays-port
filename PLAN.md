@@ -40,21 +40,58 @@ Done and verified on Linux (gcc 15.2 / clang 21, Ubuntu 26.04):
   unused generated SDK code drops out of the link like it does on Windows); hd_fonts.cmake de-MSVC'd;
   `-Wno-error=implicit-function-declaration` and `-Wno-error=return-mismatch` for the MSVC-leniency
   classes only (new port code must not lean on them).
+- **Test ports & fixes landed after `9dcf85e`**: POSIX forks for
+  save_test/net_test/server_test (`execl --child`, waitpid, polling pair(); POSIX `select()` gets real
+  nfds — Winsock's ignored 0 is a Windows-only quirk and the cause of flaky server tests before this);
+  `%016llx` pointer report in core_plugins.c (byte-identical output across platforms); `ntpath`
+  comparison in the installer's `same_folder()` off-Windows; SIGFPE guard in `ui/text.c`
+  obtained_cell(); UTF-16 host-name literal fix in net_test.c; `-Wformat-truncation` headroom
+  (display.c, saveslots_test.c, mods_log.c) instead of warning downgrades; read-only-target commit
+  failure mimicked in files_linux.c (Win32 `MoveFileExW(REPLACE_EXISTING)` parity);
+  weak-inline COMDAT recipe (`extern __attribute__((weak)) <head>;` before each bare `inline`,
+  emitted by prepare.py's `guard_inline_emission()` under `#if !defined(_WIN32)`); shim growth
+  (SetFileAttributesA, RemoveDirectoryA, GetCurrentProcessId, _BitScanReverse).
+- **Build**: full green — ~150 targets, zero errors (`port/build.py`, gcc 15.2; Release/ASan configs
+  also build).
+- **ctest**: 112/118 pass. `khdays-walk` and `khdays-render` skip (need a display / extracted game
+  data). `khdays-kh2-gpu` fails — root-caused below, fix designed but deliberately not applied yet.
 
-Build trajectory (Linux x64, gcc): ~12,000 errors → **87 errors / 38 failed targets** at the first full
-`port/build.py` loop; everything above landed after that run and is not yet rebuilt — a fresh build +
-re-triage is the immediate next step. The remaining known classes: process-spawning integration tests
-still on Win32, one integer-from-pointer argument in NNS_FndFreeToExpHeap.c, a snprintf-truncation note
-traced to overhaul_camp_screen.c.
+### khdays-kh2-gpu: root cause found (fix pending)
+
+Symptom: in `scene_blending()`, sequence polygons vanish entirely (all 4096 px stay at the rear-plane
+clear colour) for exactly `clear_depth ∈ {0, 1, 16, 4096}` — a value-specific trigger, not wbuffer,
+clip_w or depth-range effects (isolation probes + a 14-value sweep confirmed; FMA contraction and
+driver rounding ruled out earlier).
+
+Mechanism: the native3d pass clears its **R32_UINT** `depth24` target with
+`colours[5].clear_color = {rear_depth, …}` (gpu_native3d.c). SDL's Vulkan backend passes that float
+straight into `VkClearValue.color.float32` at render-pass begin; Vulkan leaves integer-attachment
+clears outside [0,1] undefined, and the value read back behaves like a **bit-reinterpretation of the
+float**: pack's `depth & 0xffffff == 0` exactly when rear_depth's float exponent field is even with a
+zero mantissa (i.e. rear_depth = cd·512 a power of two with odd log₂) — matching every swept value.
+raster3d.hlsl then resumes (`resume=native`, `out.cycle=!native`) and its gate `depth(0) < px.depth`
+skips the whole polygon. D3D12 converts the clear sanely, hence Windows-only failure; three Vulkan
+drivers (llvmpipe/Intel/NVIDIA) agree byte-for-byte.
+
+Planned fix — host-only, no shader rebuild needed (dxc/spirv-cross are Windows-only toolchain and
+unavailable here): draw the existing full-screen `native3d_rear.hlsl` triangle — which writes
+`depth24 = r.depth` exactly, plus DS/stencil values identical to the render-pass clears — whenever
+`outputs & OUT_DEPTH`, not only for `disp3dcnt & 0x4000`; make those targets DONT_CARE instead of
+CLEAR. Bit-identical output on Windows (the triangle ≡ the clear values by construction), correct
+depth on Vulkan. Sites: gpu_native3d.c prepare (~line 761, `rears[outputs]` creation) and draw
+(~lines 845 load_op + ~884 the triangle draw). Prediction to verify after the fix: cd=4 also failed
+before (same even-exponent rule) and all swept values pass after.
 
 Remaining for a working port:
-- Fresh full build (Debug, then Release) and triage of what is left: `net_test.c`/
-  `server_test.c`/`save_test.c` need fork/execv/waitpid in place of CreateProcessA and POSIX socket
-  type macros in place of Winsock;
-- ctest subset green (font/missions/characters/sound/camera/walk/thread/save; net/server after their
-  port), documenting what needs a display or extracted game data;
+- Apply the gpu_native3d.c rear-triangle fix above and re-run ctest to green (the temporary debug
+  edits — probe block in tests/kh2_sequence_gpu_test.cpp, `-ffp-contract=off` EXPERIMENT flags in
+  port/CMakeLists.txt — have been reverted);
+- Vulkan validation noise: generated SPIR-V carries version 1.3 under vulkan1.0 semantics
+  (`VUID-VkShaderModuleCreateInfo-pCode-08737`) — needs the dxc/spirv-cross toolchain (Windows) or a
+  version-word patch in build_shaders.py;
 - Runtime validation on Linux: crash report (diag.c walk), io_guard faults, stall report, HD backend
-  end-to-end under the real build; docs/PLATFORM.md updated with the Linux knobs.
+  end-to-end under the real build; docs/PLATFORM.md updated with the Linux knobs;
+- Commit the working tree (~20 files since `9dcf85e`).
 
 ## What is Windows-only today
 
@@ -109,11 +146,12 @@ Remaining for a working port:
 
 ### 4. Build & verify
 - [x] `python3 port/tools/prepare.py --out <gen>` succeeds with the gcc preprocessor: full run completed, 24,425 rewritten files (its own ctest gates still to be run once the tree builds)
-- [ ] configure + build `khdays-native` and all test targets; iterate until clean (87 errors / 38
-      failed targets at the last full run — see Status for what has landed since)
-- [ ] port the process-spawning/net integration tests off Win32 (`net_test.c`, `server_test.c`,
-      `save_test.c`: fork/execv/waitpid, POSIX socket type macros over the existing net code)
-- [ ] `ctest` headless-safe subset green (gpu/sound/ui/missions/input/thread/save/net/server as applicable); document which need a display or extracted game data
+- [x] configure + build `khdays-native` and all test targets — full green (~150 targets, zero errors)
+- [x] port the process-spawning/net integration tests off Win32 (`net_test.c`, `server_test.c`,
+      `save_test.c`: fork/execv/waitpid; POSIX `select()` gets real nfds where Winsock ignored 0)
+- [ ] `ctest` headless-safe subset green — 112/118 now: walk/render skip (display / extracted data),
+      khdays-kh2-gpu failing with root cause + fix designed in Status; apply the fix, revert the
+      temporary probe/experiment edits, re-run to green
 - [x] smoke-run without the ROM: the HD backend was driven end-to-end against generated media instead (`tools/extract_data.py` needs the ROM, not available here)
 
 ### Out of scope (noted, not done)

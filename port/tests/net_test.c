@@ -11,6 +11,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "khdays_win32.h"
+#if !defined(_WIN32)
+#include <sys/wait.h> /* fork/exec/waitpid/kill in pair() */
+#endif
 
 #define GGID 0x00800356u
 #define RECORDS 300
@@ -420,6 +423,10 @@ static int guest_paced(void)
 #define ROOM_NAME "Sala de prueba \xc3\xb1"
 #define ROOM_PASSWORD "secreto"
 
+/* The host's name as the room view holds it: UTF-16 units, not an L"..." literal (wchar_t is 2 bytes
+ * on Windows and 4 here -- the same eight bytes either way). */
+static const unsigned short HOST_NAME[4] = {'t', 'e', 's', 't'};
+
 /* A room with a name and a password: it takes whoever proves it, until one has joined and left. */
 static int host_locked(void)
 {
@@ -494,7 +501,7 @@ static int guest_locked(void)
         if (stage == 0 && khdays_net_room_count() == 1 && khdays_net_room_at(0, &room, name, sizeof(name)) >= 0 &&
             room.ping_ms >= 0) {
             if (strcmp(name, ROOM_NAME) != 0 || !room.locked || room.players != 1 || room.most != 4 ||
-                memcmp(room.host, L"test", 8) != 0) {
+                memcmp(room.host, HOST_NAME, sizeof(HOST_NAME)) != 0) {
                 fprintf(stderr, "guest: the room seen as \"%s\", locked %d, %d of %d players\n", name, room.locked,
                         room.players, room.most);
                 return 5;
@@ -641,6 +648,7 @@ static int guest_modded(void)
 /* The guest here, the host started again as `argument`. */
 static int pair(const char *exe, const char *argument, int (*guest_side)(void))
 {
+#if defined(_WIN32)
     char command[MAX_PATH + 32];
     STARTUPINFOA startup = {sizeof(startup)};
     PROCESS_INFORMATION process;
@@ -660,6 +668,34 @@ static int pair(const char *exe, const char *argument, int (*guest_side)(void))
         return 1;
     }
     return 0;
+#else
+    pid_t host_pid = fork();
+    int status = -1, reaped = 0, waited_ms = 0, code = 1, result;
+    if (host_pid < 0) {
+        fprintf(stderr, "cannot start the host\n");
+        return 1;
+    }
+    if (host_pid == 0) {
+        execl(exe, "khdays-net-test", argument, (char *)NULL);
+        _exit(127); /* execv failed: as a process that never started */
+    }
+    result = guest_side();
+    /* the host's exit within 70 s, polling as WaitForSingleObject's wait did */
+    while ((reaped = waitpid(host_pid, &status, WNOHANG)) == 0 && waited_ms < 70000) {
+        usleep(50 * 1000);
+        waited_ms += 50;
+    }
+    if (reaped != host_pid) {
+        kill(host_pid, SIGKILL); /* as TerminateProcess: the guest failed, so did the wait */
+    } else {
+        code = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+    }
+    if (result != 0 || code != 0) {
+        fprintf(stderr, "%s: guest %d, host %d\n", argument, result, code);
+        return 1;
+    }
+    return 0;
+#endif
 }
 
 int main(int argc, char **argv)

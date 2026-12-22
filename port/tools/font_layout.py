@@ -137,9 +137,20 @@ def patch(text: str, rel: str) -> str:
         )
         if signature not in text:
             raise SystemExit("font measurement signature changed")
+        # GCC emits no out-of-line copy of a plain inline definition whose address is taken or that
+        # it calls without inlining (HD_MeasureLine does both); an extern declaration makes it emit
+        # one. MSVC gives every inline definition an external COMDAT, so Windows needs none of this.
+        decls = (
+            "#if !defined(_WIN32)\n"
+            "extern NNSiG2dSplitCharCallback NNSi_G2dFontGetSpliter(const NNSG2dFont *pFont);\n"
+            "extern u16 NNS_G2dFontGetGlyphIndex(const NNSG2dFont *pFont, u16 c);\n"
+            "extern double NNS_G2dFontGetCharWidth(const NNSG2dFont *pFont, u16 c);\n"
+            "#endif\n"
+        )
         text = text.replace(
             signature,
-            "static int HD_MeasureLine (const NNSG2dFont * pFont, int hSpace, "
+            decls
+            + "static int HD_MeasureLine (const NNSG2dFont * pFont, int hSpace, "
             "const void * str, const void ** pPos, int *leftOut)",
         )
         text += (

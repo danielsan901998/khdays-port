@@ -438,7 +438,7 @@ static void save_shot(u32 frame, const uint32_t *upper, const uint32_t *lower)
  * pieces as the pause part reads them. */
 static void save_mark(u32 frame, const uint32_t *upper, const uint32_t *lower)
 {
-    char dir[MAX_PATH], path[MAX_PATH];
+    char dir[MAX_PATH], path[MAX_PATH + 64]; /* headroom: the frame number must not be truncated */
     KhdaysPauseView pv;
     snprintf(dir, sizeof(dir), "%s/marks", khdays_host_user_folder());
     CreateDirectoryA(dir, NULL);
