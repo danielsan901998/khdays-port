@@ -299,3 +299,28 @@ switched with it, as for a fiber.
 `nickname`, else "Player" and four digits made from this machine; from player
 2 on the slot's number is added; only printable ASCII is kept. Never the
 system's user name: that can be a real name, and online anyone can see it.
+
+**On Linux**, `port/CMakeLists.txt` picks other backends for the same contracts:
+`context_linux.c` + `context_x64.S` switch execution contexts by SysV rules (rbx,
+rbp, r12–r15, xmm6–15, MXCSR, the x87 control word) onto mmap'd stacks with guard
+pages; `files_linux.c`, `instance_linux.c`, `update_install_linux.c`; HD movies
+through FFmpeg (`movie_hd_ffmpeg.c` — one decode thread feeding two stashed readers
+and an audio-driven clock that falls back to a monotonic counter, mirroring the
+Media Foundation contract); HTTPS updates through libcurl (`https_curl.c`);
+sockets over POSIX (`net_posix.c`). The Win32 surface the shared runtime code uses
+lives in `compat/khdays_win32.h` — pthreads on Linux, `<windows.h>` on Windows —
+with its deviations noted at the top of that header: SRWLOCK's shared mode
+serialises (every use here is lock-read-unlock, so only parallel readers lose
+parallelism), QueryPerformanceCounter reports CLOCK_MONOTONIC nanoseconds, and
+events are auto-reset (names ignored).
+
+The GPU runs through SDL3/Vulkan; `MESA_VK_DEVICE_SELECT` or `VK_ICD_FILENAMES`
+pick the device on a machine with several. The validation layer complains about
+the generated shader headers' SPIR-V version (`VUID-
+VkShaderModuleCreateInfo-pCode-08737`, see BUILD.md) — noise, not failure.
+
+Two tests skip (exit 77) without player data rather than fail: `khdays-walk` and
+`khdays-render` want recorded frame packages (`KHDAYS_RECORD_FRAMES=saves/frames`).
+The server test takes the server executable as its argument; its gateway and SSDP
+addresses can be overridden with `KHDAYS_SERVER_GATEWAY` / `KHDAYS_SERVER_SSDP`,
+and `--router off` skips the NAT attempts.

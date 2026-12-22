@@ -15,6 +15,44 @@ page and built in another knew no file's headers, so a change to a header alone
 rebuilt nothing. `build.py` therefore configures and builds in the system's OEM
 code page, whatever terminal runs it.
 
+## Building on Linux
+
+The same pipeline with the host toolchain swapped: `port/build.py` picks gcc or
+clang (verified against 15.2 and 21) and the C preprocessor for `prepare.py`,
+and the generated sources in `build/port/gen-x64` are identical on both
+platforms: everything Linux-specific sits inside `_WIN32`/`!_WIN32` guards the
+generators emit (`PLAN.md`). The
+outputs are the same three trees: `obj-x64` (Debug), `obj-release-x64`
+(Release) and `--asan`'s `obj-asan-x64`. CMake ≥ 3.25 with Ninja; SDL3 is
+fetched pinned to 3.4.12. Two system libraries are linked by name, so their
+development packages must be installed: FFmpeg's (`avformat avcodec swscale
+swresample avutil`, for `movie_hd_ffmpeg.c`) and libcurl (for
+`https_curl.c`); `m dl pthread` are spelled out for distributions whose libc
+does not fold them in.
+
+What differs from the MSVC build, all of it off-Windows only:
+
+- The record tables' sections (`$a/$m/$z`) are placed by a generated ELF linker
+  script (`khdays-sections.ld`, `INSERT AFTER .data`/`.rodata`) instead of
+  `#pragma section`; the game's C keeps its MSVC spellings through macros.
+- Every target links libm (`link_libraries(m)`); glibc keeps it apart where
+  MSVC's CRT folds it in. The font tests get `-ffunction-sections`
+  `-fdata-sections` + `--gc-sections`, the counterparts of `/OPT:REF+/Gy/Gw`,
+  so unused generated SDK code drops out of the link as it does on Windows.
+- Warnings are downgraded only for the MSVC-leniency classes that are warnings
+  there (`implicit-function-declaration`, `return-mismatch`); new port code must
+  not lean on them, and genuine hazards (e.g. `-Wformat-truncation`) get fixed
+  at the source with buffer headroom.
+- The decompiled sources' bare `inline` definitions need a COMDAT recipe GCC
+  and clang both accept: prepare.py emits an `extern __attribute__((weak))`
+  declaration before each one, under `#if !defined(_WIN32)`.
+
+One known non-fatal noise on Vulkan: the generated shader headers carry SPIR-V
+version 1.3 binaries while validating under vulkan1.0 semantics (`VUID-
+VkShaderModuleCreateInfo-pCode-08737`). Regenerating them with the right version
+word needs dxc and spirv-cross, which only run on Windows; the shaders work as
+they are.
+
 ## What prepare.py makes
 
 - **The sources.** Each module's `delinks.txt` names exactly the files the DS

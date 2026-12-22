@@ -87,8 +87,11 @@ Remaining for a working port:
   (`VUID-VkShaderModuleCreateInfo-pCode-08737`) — needs the dxc/spirv-cross toolchain (Windows) or a
   version-word patch in build_shaders.py;
 - Runtime validation on Linux: crash report (diag.c walk), io_guard faults, stall report, HD backend
-  end-to-end under the real build; docs/PLATFORM.md updated with the Linux knobs;
-- Commit the working tree (~20 files since `9dcf85e`).
+  end-to-end under the real build.
+
+Landed along the way: docs — BUILD.md gained "Building on Linux" (toolchain, system deps, linker script,
+warning/link differences, COMDAT recipe, SPIR-V noise) and PLATFORM.md's PC side a Linux block
+(backends, shim deviations, Vulkan knobs, skipped tests).
 
 ## What is Windows-only today
 
