@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "khdays_win32.h"
 
 #define MAGIC 0x3144484bu
 #define HEADER 16

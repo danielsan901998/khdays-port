@@ -10,7 +10,10 @@
 #include "window.h"
 
 #include <stdio.h>
-#include <windows.h>
+#include "khdays_win32.h"
+#if !defined(_WIN32)
+#include "faults.h" /* the fault chain: Linux stands in for Windows' vectored exception handlers */
+#endif
 
 static int is_io(u32 address)
 {
@@ -82,6 +85,7 @@ static int at_ds_address(const unsigned char *host)
            !(host >= khdays_window && (size_t)(host - khdays_window) <= 0xffffffffu);
 }
 
+#if defined(_WIN32)
 static LONG CALLBACK io_guard(EXCEPTION_POINTERS *info)
 {
     const EXCEPTION_RECORD *record = info->ExceptionRecord;
@@ -127,8 +131,53 @@ static LONG CALLBACK io_guard(EXCEPTION_POINTERS *info)
     fflush(stderr);
     ExitProcess(4);
 }
+#else /* Linux and friends: the same check through the fault chain (faults.h). A signal carries no
+        read/write bit, so the messages say "accessed". */
+static int io_guard_fault(const KhdaysFault *fault)
+{
+    u32 address;
+    const void *site = (const void *)fault->pc;
+    const char *function;
+    {
+        const unsigned char *host = (const unsigned char *)fault->address;
+        /* in the window, judged by the DS address alone: the host address's low bits may look like a
+         * register's anywhere in the heaps, whose faults memory.c commits */
+        const int in_window = khdays_window != NULL && host >= khdays_window &&
+                              (size_t)(host - khdays_window) <= 0xffffffffu;
+        address = in_window ? (u32)(host - khdays_window) : (u32)(size_t)host;
+        if (!is_io(address) && (in_window || !at_ds_address(host))) {
+            return 0; /* not ours: the next handler reports what nothing took */
+        }
+        function = khdays_diag_function_at(site); /* only for a stop: the names are slow */
+        if (!is_io(address)) {
+            fprintf(stderr,
+                    "khdays-native: %s (%p) accessed 0x%08x at its DS address, outside the game's memory (at %p): "
+                    "stopped\n",
+                    function, site, address, (void *)khdays_window);
+            khdays_log("stop: %s (%p) accessed 0x%08x at its DS address, outside the game's memory (at %p)", function,
+                       site, address, (void *)khdays_window);
+            khdays_log_close();
+            fflush(stderr);
+            ExitProcess(6);
+        }
+    }
+    fprintf(stderr,
+            "khdays-native: %s (%p) accessed the register at 0x%08x (%s), which the port does not reach: stopped\n",
+            function, site, address, register_name(address));
+    khdays_log("stop: %s (%p) accessed the register at 0x%08x (%s), which the port does not reach", function, site,
+               address, register_name(address));
+    khdays_log_close();
+    fflush(stderr);
+    ExitProcess(4);
+}
+#endif
 
 void khdays_io_guard_init(void)
 {
+#if defined(_WIN32)
     AddVectoredExceptionHandler(1, io_guard);
+#else
+    /* after memory.c's commit handler: a heap fault is committed before this sees it */
+    khdays_fault_add(io_guard_fault);
+#endif
 }

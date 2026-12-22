@@ -13,7 +13,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <windows.h>
+#include "khdays_win32.h"
 
 #define FIRMWARE_LANGUAGE 0x027ffc80u + 0x64u
 #define DATABASES 0x21 /* MsgDb_InitTable's entries */

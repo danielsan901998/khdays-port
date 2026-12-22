@@ -1,6 +1,7 @@
 /* The DS's ARM9 address space in the game's memory window (window.h): each region at the window's start
  * plus its DS address, rounded out to 64 KB; the rest inaccessible, the null range among it. The map:
  * docs/PLATFORM.md, "Memory". */
+#define _GNU_SOURCE /* memfd_create: the sections' anonymous files (section_new below) */
 #include "enemy_overlays.h"
 #include "game_heap.h"
 #include "io.h"
@@ -15,7 +16,31 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "khdays_win32.h"
+
+#if defined(_WIN32)
+/* The window is one placeholder (Windows 10 1803 and later) whose regions are replaced by their
+ * memory; nothing else can be placed in it. */
+typedef PVOID(WINAPI *VirtualAlloc2Fn)(HANDLE, PVOID, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER *, ULONG);
+typedef PVOID(WINAPI *MapViewOfFile3Fn)(HANDLE, HANDLE, PVOID, ULONG64, SIZE_T, ULONG, ULONG,
+                                        MEM_EXTENDED_PARAMETER *, ULONG);
+static VirtualAlloc2Fn virtual_alloc2;
+static MapViewOfFile3Fn map_view_of_file3;
+
+/* A section of the window's memory (CreateFileMappingA), as the port's handle type. */
+typedef HANDLE KhdaysSection;
+#define khdays_section_bad(section) ((section) == NULL)
+#else /* Linux and friends: mprotect commits, memfd-backed maps replace nothing */
+
+#include <errno.h>
+#include <fcntl.h>    /* memfd_create */
+#include <sys/mman.h> /* mmap, mprotect: the window and its commits */
+#include <unistd.h>   /* sysconf: the heaps' granule is a page here */
+#include "faults.h"   /* the fault chain: the heaps commit through it (no VEHs here) */
+
+typedef int KhdaysSection;
+#define khdays_section_bad(section) ((section) < 0)
+#endif
 
 #define MAIN_RAM_SIZE 0x400000u
 #define DTCM_BASE 0x027e0000u
@@ -30,14 +55,6 @@
 
 _Static_assert(STACKS_BASE + STACKS_SIZE <= KHDAYS_HEAPS_BASE, "the stacks area runs into the game's heaps");
 
-/* The window is one placeholder (Windows 10 1803 and later) whose regions are replaced by their
- * memory; nothing else can be placed in it. */
-typedef PVOID(WINAPI *VirtualAlloc2Fn)(HANDLE, PVOID, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER *, ULONG);
-typedef PVOID(WINAPI *MapViewOfFile3Fn)(HANDLE, HANDLE, PVOID, ULONG64, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER *,
-                                        ULONG);
-static VirtualAlloc2Fn virtual_alloc2;
-static MapViewOfFile3Fn map_view_of_file3;
-
 /* The host address of a DS address (window.h's W). */
 static unsigned char *at(unsigned address)
 {
@@ -46,11 +63,17 @@ static unsigned char *at(unsigned address)
 
 static int fail(const char *what, unsigned address)
 {
+#if defined(_WIN32)
     fprintf(stderr, "memory map: %s at 0x%08x (host %p) failed (error %lu)\n", what, address, (void *)at(address),
             GetLastError());
+#else
+    fprintf(stderr, "memory map: %s at 0x%08x (host %p) failed (%s)\n", what, address, (const void *)at(address),
+            strerror(errno));
+#endif
     return 0;
 }
 
+#if defined(_WIN32)
 /* [address, address + size) split off the window's placeholder, to be
  * replaced. */
 static int carve(const char *what, unsigned address, unsigned size)
@@ -107,6 +130,54 @@ static void keep_free(unsigned start, unsigned end)
     }
 }
 
+#else /* Linux and friends */
+
+/* The window is one reservation of the address space, PROT_NONE everywhere: regions get their memory
+ * with mprotect as they are asked for (plain), file-backed ones are mapped over it (view). There are no
+ * placeholders to replace or reserve out of, so carve and keep_free have nothing to do here. */
+static int plain(const char *what, unsigned address, unsigned size)
+{
+    if (mprotect(at(address), size, PROT_READ | PROT_WRITE) != 0) {
+        return fail(what, address);
+    }
+    return 1;
+}
+
+/* A section's bytes at the window: mapped over its place in the reservation with MAP_FIXED. */
+static int view(int fd, const char *what, unsigned address, unsigned offset, unsigned size)
+{
+    void *const p = mmap(at(address), size, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_SHARED, fd, (off_t)offset);
+    if (p == MAP_FAILED || p != at(address)) {
+        return fail(what, address);
+    }
+    return 1;
+}
+
+#endif /* _WIN32 */
+
+/* A section of the window's memory, filled with zeros by the system: one memfd on Linux, a pagefile
+ * mapping on Windows. The name is only ever seen in a core dump or /proc. */
+#if defined(_WIN32)
+static KhdaysSection section_new(const char *name, size_t size)
+{
+    /* silent: the callers report with fail(), which knows where and why */
+    return CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, (DWORD)size, name);
+}
+#else
+static KhdaysSection section_new(const char *name, size_t size)
+{
+    /* silent: the callers report with fail(), which knows where and why */
+    const int fd = memfd_create(name, MFD_CLOEXEC);
+    if (fd < 0 || ftruncate(fd, (off_t)size) != 0) {
+        if (fd >= 0) {
+            close(fd);
+        }
+        return -1;
+    }
+    return fd;
+}
+#endif
+
 /* The registers' own memory (io_regs.c, IO16/IO32, the C's plain registers), in the window at
  * KHDAYS_IO_VIEW. Their DS addresses stay inaccessible (io_guard.c). */
 u8 *khdays_io_host;
@@ -114,6 +185,7 @@ u8 *khdays_io2_host;
 
 /* The GBA slot, empty: it reads FFFFh, as on the DSi (GBATEK). ROM and SRAM get one read-only granule
  * each. */
+#if defined(_WIN32)
 static int empty_gba_slot(void)
 {
     HANDLE section = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, GRANULE, NULL);
@@ -132,6 +204,33 @@ static int empty_gba_slot(void)
     VirtualProtect(at(0x0a000000), GRANULE, PAGE_READONLY, &old);
     return 1;
 }
+#else
+static int empty_gba_slot(void)
+{
+    const KhdaysSection section = section_new("gba-slot", GRANULE);
+    u8 *fill;
+    if (khdays_section_bad(section)) {
+        return fail("GBA slot section", 0x08000000);
+    }
+    /* filled where it is mapped: a scratch mapping over the same section, outside the window */
+    fill = mmap(NULL, GRANULE, PROT_READ | PROT_WRITE, MAP_SHARED, (int)section, 0);
+    if (fill == MAP_FAILED) {
+        close((int)section);
+        return fail("GBA slot fill", 0x08000000);
+    }
+    memset(fill, 0xff, GRANULE);
+    munmap(fill, GRANULE);
+    if (!view((int)section, "GBA slot ROM", 0x08000000, 0, GRANULE) ||
+        !view((int)section, "GBA slot SRAM", 0x0a000000, 0, GRANULE)) {
+        close((int)section);
+        return 0;
+    }
+    mprotect(at(0x08000000), GRANULE, PROT_READ); /* the ROM reads as written: never */
+    mprotect(at(0x0a000000), GRANULE, PROT_READ);
+    close((int)section); /* the mappings keep it alive */
+    return 1;
+}
+#endif
 
 /* The contexts' stacks (host/app/context.h), from the stacks area; a stack given back is used again
  * for one of its size. */
@@ -214,10 +313,10 @@ static void heaps_refused(unsigned address, DWORD error)
     fprintf(stderr,
             "memory: the PC refused %lu bytes at 0x%08x (%llu bytes of the game's heaps committed so far, "
             "error %lu)\n",
-            heaps_granule, address, khdays_heaps_committed(), error);
+            (unsigned long)heaps_granule, address, khdays_heaps_committed(), (unsigned long)error);
     khdays_log("memory: the PC refused %lu bytes at 0x%08x (%llu bytes of the game's heaps committed so far, "
                "error %lu)",
-               heaps_granule, address, khdays_heaps_committed(), error);
+               (unsigned long)heaps_granule, address, khdays_heaps_committed(), (unsigned long)error);
     khdays_log_close();
     fflush(stderr);
     /* told plainly, not as a crash: Windows' own box (SDL may hold a lock inside an exception handler),
@@ -234,6 +333,7 @@ static void heaps_refused(unsigned address, DWORD error)
     ExitProcess(13);
 }
 
+#if defined(_WIN32)
 static LONG CALLBACK heaps_commit(EXCEPTION_POINTERS *info)
 {
     const EXCEPTION_RECORD *record = info->ExceptionRecord;
@@ -277,6 +377,45 @@ static LONG CALLBACK heaps_commit(EXCEPTION_POINTERS *info)
     ReleaseSRWLockExclusive(&heaps_lock);
     return EXCEPTION_CONTINUE_EXECUTION;
 }
+#else /* Linux and friends: the fault chain (faults.h) stands in for the VEH */
+/* A granule of the heaps' region first touched gets its memory with mprotect, and returns taken --
+ * the access goes again onto committed memory. Outside the region: not ours (0), the next handler.
+ * The touched bits say what is committed already; another thread may have got here in between. */
+static int heaps_commit(const KhdaysFault *fault)
+{
+    const unsigned char *const host = (const unsigned char *)fault->address;
+    unsigned address, n;
+    if (khdays_window == NULL || host < at(KHDAYS_HEAPS_BASE) || host >= at(KHDAYS_HEAPS_END)) {
+        return 0;
+    }
+    address = (unsigned)(host - khdays_window);
+    AcquireSRWLockExclusive(&heaps_lock);
+    n = (address - KHDAYS_HEAPS_BASE) / heaps_granule;
+    if ((heaps_touched[n / 32] >> (n % 32)) & 1) {
+        ReleaseSRWLockExclusive(&heaps_lock); /* committed already */
+        return 1;
+    }
+    /* KHDAYS_TEST_HEAPS_LIMIT (testing only): the PC refusing past that many bytes */
+    static long long limit = -2;
+    if (limit == -2) {
+        const char *v = getenv("KHDAYS_TEST_HEAPS_LIMIT");
+        limit = v != NULL && v[0] != '\0' ? strtoll(v, NULL, 10) : -1;
+    }
+    if (limit >= 0 && heaps_committed + heaps_granule > limit) {
+        ReleaseSRWLockExclusive(&heaps_lock);
+        heaps_refused(address, ERROR_COMMITMENT_LIMIT);
+    }
+    if (mprotect(at(KHDAYS_HEAPS_BASE + n * heaps_granule), heaps_granule, PROT_READ | PROT_WRITE) != 0) {
+        const int error = errno;
+        ReleaseSRWLockExclusive(&heaps_lock);
+        heaps_refused(address, (DWORD)error);
+    }
+    heaps_committed += heaps_granule;
+    InterlockedOr(&heaps_touched[n / 32], (LONG)(1u << n % 32));
+    ReleaseSRWLockExclusive(&heaps_lock);
+    return 1; /* the access goes again, now onto committed memory */
+}
+#endif
 
 static size_t heaps_touched_words(void)
 {
@@ -286,13 +425,19 @@ static size_t heaps_touched_words(void)
 void khdays_heaps_reset(void)
 {
     AcquireSRWLockExclusive(&heaps_lock);
+#if defined(_WIN32)
 #pragma warning(suppress : 6250) /* decommitted on purpose: the range stays reserved */
     VirtualFree(at(KHDAYS_HEAPS_BASE), KHDAYS_HEAPS_END - KHDAYS_HEAPS_BASE, MEM_DECOMMIT);
+#else
+    /* every granule back to inaccessible, as it was reserved: one call over the whole region */
+    mprotect(at(KHDAYS_HEAPS_BASE), KHDAYS_HEAPS_END - KHDAYS_HEAPS_BASE, PROT_NONE);
+#endif
     heaps_committed = 0;
     memset((void *)heaps_touched, 0, heaps_touched_words() * sizeof(*heaps_touched));
     ReleaseSRWLockExclusive(&heaps_lock);
 }
 
+#if defined(_WIN32)
 static int reserve_heaps(void)
 {
     SYSTEM_INFO system;
@@ -334,15 +479,47 @@ static int reserve_window(void)
     khdays_context_stack_source(window_stack, window_stack_release);
     return 1;
 }
+#else /* Linux and friends */
+static int reserve_heaps(void)
+{
+    const long page = sysconf(_SC_PAGESIZE);
+    heaps_granule = (DWORD)(page > 0 && (page & (page - 1)) == 0 ? page : 4096);
+    heaps_touched = calloc(heaps_touched_words(), sizeof(*heaps_touched));
+    if (heaps_touched == NULL) {
+        return 0;
+    }
+    /* first: ahead of the handlers that stop the game on an access fault */
+    khdays_fault_add(heaps_commit);
+    return 1;
+}
+
+/* The window: one reservation of the address space (PROT_NONE), where Windows holds one placeholder.
+ * MAP_NORESERVE keeps it out of commit accounting -- 2 GB of promise costs nothing until a region asks
+ * for memory. The DS's own addresses outside it need no holding: the reservation is inaccessible
+ * everywhere, so an access there faults like any other. */
+static int reserve_window(void)
+{
+    khdays_window = mmap(NULL, WINDOW_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (khdays_window == MAP_FAILED) {
+        fprintf(stderr, "memory map: no room for the game's memory (0x%llx bytes, %s)\n",
+                (unsigned long long)WINDOW_SIZE, strerror(errno));
+        khdays_window = NULL;
+        return 0;
+    }
+    khdays_snd7_native_set_ds_base((uintptr_t)khdays_window);
+    khdays_context_stack_source(window_stack, window_stack_release);
+    return 1;
+}
+#endif
 
 int khdays_memory_map(void)
 {
-    HANDLE ram;
+    KhdaysSection ram;
     if (!reserve_window()) {
         return 0;
     }
-    ram = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, MAIN_RAM_SIZE, NULL);
-    if (ram == NULL) {
+    ram = section_new("main-ram", MAIN_RAM_SIZE);
+    if (khdays_section_bad(ram)) {
         return fail("main RAM section", 0x02000000);
     }
     /* Main RAM and its mirrors; the second leaves the DTCM's granule out. The two upper mirrors hold the
@@ -370,7 +547,9 @@ int khdays_memory_map(void)
     }
     /* The rewritten game's areas above the DS's ranges (port/tools/references/build.py): the register
      * model's memory and the data area. */
+#if defined(_MSC_VER)
 #pragma warning(suppress : 6326) /* the data area's bounds are the build's numbers: it may be empty */
+#endif
     if (!(plain("the register model's memory", KHDAYS_IO_VIEW, KHDAYS_IO_SIZE + KHDAYS_IO2_SIZE) &&
           (KHDAYS_DATA_AREA_END == KHDAYS_DATA_AREA ||
            plain("the data area", KHDAYS_DATA_AREA, KHDAYS_DATA_AREA_END - KHDAYS_DATA_AREA)))) {

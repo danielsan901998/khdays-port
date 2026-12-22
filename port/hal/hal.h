@@ -24,10 +24,19 @@ typedef s32 fx32;
 extern "C" {
 #endif
 
+/* noreturn: MSVC's spelling, or the attribute elsewhere (the HAL's unimplemented paths and the
+ * diagnostics' stops never return; the compiler must know that for warnings' sake). The attribute,
+ * not C17's _Noreturn keyword: some of these headers are included by C++ translation units too. */
+#if defined(_MSC_VER)
+#define KHDAYS_NORETURN __declspec(noreturn)
+#else
+#define KHDAYS_NORETURN __attribute__((noreturn))
+#endif
+
 /* Stops the process naming a routine the port has not implemented yet. The
  * HAL never guesses at behaviour: a path that reaches one of these is a gap to
  * fill from the SDK/hardware documentation, not something to paper over. */
-__declspec(noreturn) void khdays_hal_unimplemented(const char *what);
+KHDAYS_NORETURN void khdays_hal_unimplemented(const char *what);
 
 #define KHDAYS_HAL_TODO(name)                                                                                          \
     void name(void)                                                                                                    \

@@ -15,7 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "khdays_win32.h"
 #undef PlaySound /* the game's sequence function, not Windows' wave playback macro */
 
 typedef struct KhdaysRomReader KhdaysRomReader; /* rom.h */

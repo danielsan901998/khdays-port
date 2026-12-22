@@ -18,7 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "khdays_win32.h"
 
 extern int GetLanguage(void);
 int khdays_language_wanted(void); /* language.c */

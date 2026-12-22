@@ -22,7 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "khdays_win32.h"
 
 extern int Ov008_BeginSaveToSlot(KhdaysRef menu, u32 slot);
 extern int Ov008_PollSaveCardOp(KhdaysRef menu, int slot, int phase, int arg);

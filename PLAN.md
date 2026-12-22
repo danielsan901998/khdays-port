@@ -18,7 +18,43 @@ Done and verified on Linux (gcc 15.2 / clang 21, Ubuntu 26.04):
 - **HD backend validated end-to-end** against a generated mp4 under ASan+UBSan: exact 3.00 s / 90-picture playback, part-open (`from`/`until`) truncates at both ends, fades verified (first/last level < 0.2, max == 1.0), NV12→RGBA conversion outside the begin/done window, sound path resumed by `khdays_hd_start` tracks real time within half a frame; voice play/stop degrades gracefully without audio. The only leak reported is libSDL3's own audio-init-failure error path (third-party, not ours).
 - **Generation pipeline**: full `prepare.py --out <gen>` run completes on Linux — 24,425 rewritten files, data area 0x13000 bytes.
 
-Remaining: POSIX ports of `runtime/core/memory.c` (in progress), `diag.c`, `start.c`; the screen-refresh hook in `clock.c`; switching the shared runtime files' `<windows.h>` includes to the compat header; full build loop and ctest subset.
+- **Compat layer grown** (`compat/khdays_win32.h`): secure-CRT shims (sscanf_s, _strdup, strtok_s,
+  _stricmp/_strnicmp, _atoi64, fopen_s, strncpy_s with `_TRUNCATE`), SRWLOCK +
+  TryAcquireSRWLockExclusive, CreateDirectoryA / GetFileAttributesA + the attribute constants,
+  GetCurrentDirectoryA/SetCurrentDirectoryA, _mkdir, _putenv_s over setenv(3), ExitProcess,
+  MessageBoxW→stderr, MEMORYSTATUSEX via sysinfo(2), WinMM no-ops; `__attribute__((noreturn))` instead
+  of `_Noreturn` in the headers C++ TUs include (hal.h, snd7_internal.h).
+- **Shared runtime ported**: diag.c (frame-pointer walk + dladdr), faults.c, memory.c, clock.c (+ the
+  `khdays_clock_set_refresh` hook; DWM path untouched), start.c (`_fp_init` stub), session_log.c,
+  io_guard.c, sound_bridge/dump/mods (real POSIX opendir/readdir/stat where Windows did
+  GetFileAttributesA/wildcard walks — case-sensitivity and separators behave correctly on Linux),
+  textures.c, input.c, missions.c, host window/bg/texture_banks; 41 shared files switched from
+  `<windows.h>` to the compat header (`*_win.c`, `*_linux.c` and the host backends keep theirs).
+- **Generator fixes**: emit.py strips cast chains before resolving a reference's lvalue (the "lvalue
+  required" errors in strcmp/strcpy/NNSi_SndArcStrm_MakeWaveData); prepare.py wraps generated `extern`
+  prototypes that a later static definition contradicts in `#if defined(_WIN32)` (18 files — upstream
+  artifacts, so Windows stays byte-identical and the decomp submodule is untouched);
+  Session_GetLocalPlayerIndex declared unsigned as the engine header has it.
+- **CMake**: every non-Windows target links m (glibc keeps libm apart; MSVC's CRT folds it in), font
+  tests get -ffunction-sections/-fdata-sections + --gc-sections (/OPT:REF+/Gy/Gw's counterpart, so the
+  unused generated SDK code drops out of the link like it does on Windows); hd_fonts.cmake de-MSVC'd;
+  `-Wno-error=implicit-function-declaration` and `-Wno-error=return-mismatch` for the MSVC-leniency
+  classes only (new port code must not lean on them).
+
+Build trajectory (Linux x64, gcc): ~12,000 errors → **87 errors / 38 failed targets** at the first full
+`port/build.py` loop; everything above landed after that run and is not yet rebuilt — a fresh build +
+re-triage is the immediate next step. The remaining known classes: process-spawning integration tests
+still on Win32, one integer-from-pointer argument in NNS_FndFreeToExpHeap.c, a snprintf-truncation note
+traced to overhaul_camp_screen.c.
+
+Remaining for a working port:
+- Fresh full build (Debug, then Release) and triage of what is left: `net_test.c`/
+  `server_test.c`/`save_test.c` need fork/execv/waitpid in place of CreateProcessA and POSIX socket
+  type macros in place of Winsock;
+- ctest subset green (font/missions/characters/sound/camera/walk/thread/save; net/server after their
+  port), documenting what needs a display or extracted game data;
+- Runtime validation on Linux: crash report (diag.c walk), io_guard faults, stall report, HD backend
+  end-to-end under the real build; docs/PLATFORM.md updated with the Linux knobs.
 
 ## What is Windows-only today
 
@@ -57,19 +93,26 @@ Remaining: POSIX ports of `runtime/core/memory.c` (in progress), `diag.c`, `star
 - [x] `tools/references/emit.py`: PRELUDE gains `#pragma pack(push, 4)` (harmless under MSVC's `/Zp4`, exact on GCC/Clang; source-level pragmas survive because `visit_FileAST` re-emits them verbatim); section pragmas guarded by `_WIN32`; all four record-emission sites place through one macro (`KHDAYS_ALLOCATE`)
 - [x] `compat/khdays_references.h` + `compat/decomp_compat.h`: `_WIN32` guards around `#pragma section`/`__declspec(allocate)`; GCC attribute-section spellings on Linux; `khdays_abi_gap` noreturn spelling portable; packed-8 `struct khdays_data_init` + `KHDAYS_DATA_INIT`; io/array-assign helpers
 - [x] new `compat/khdays_win32.h`: includes `<windows.h>` on Windows; elsewhere implements the used subset (mutex-backed SRWLOCK + CONDITION_VARIABLE, Interlocked family incl. 64-bit, QPC/GetTickCount64/Sleep/YieldProcessor, event/thread handles over pthreads with CreateEventW/SetEvent/PulseEvent/ResetEvent/WaitForSingleObject semantics, `InitOnceExecuteOnce`, thread-local GetLastError). Verified C17 (gcc) and C++20 (g++)
-- [ ] switch the ~35 shared files' `<windows.h>` includes to the compat header (only those compiled on Linux; `*_win.c` keep theirs)
+- [x] switch the shared runtime files' `<windows.h>` includes to the compat header — 41 files done
+      (`*_win.c`, `*_linux.c`, host backends and already-guarded files keep theirs); missing includes
+      added where a file reached for `_strdup`/`GetFileAttributesA`-class helpers without the shim
 
 ### 3. Host layer implementations (Linux)
 - [x] `host/app/context_linux.c` + `context_x64.S` — SysV switch (rbx/rbp/r12–r15, xmm6–15, MXCSR, x87 cw), mmap'd stacks with guard page, trampoline frame per the existing contract; standalone thread test passes
 - [x] `host/movies/movie_hd_ffmpeg.c` — full `movie_hd.h` contract mirroring `movie_hd_win.c` (one decode thread feeding two stashed readers, audio-driven clock with monotonic-counter fallback when sound does not advance, NV12 picture pacing + swscale, fades, open_part from/until, voice subsystem); compiles clean under `-Wall -Wextra`; ASan+UBSan-clean smoke run described in Status. Note: `khdays_hd_picture_rgba` must be called *outside* the begin/done window (same contract as Windows — the pause backdrop and the decode test do it that way)
 - [x] `host/net/https_curl.c` — `khdays_https_get`/`khdays_https_download` with progress callback, redirects and stall detection via libcurl; syntax-clean (runtime exercise pending the full build)
 - [x] `host/app/files_linux.c`, `instance_linux.c`, `update_install_linux.c` per the table above; all syntax-clean
-- [ ] `runtime/core/clock.c`: event/timer primitives through the compat header; screen-refresh source hook (host sets it from SDL3; DWM path untouched on Windows)
-- [ ] `runtime/core/diag.c`: frame-pointer stack walk + dladdr on Linux
+- [x] `runtime/core/clock.c`: event/timer primitives through the compat header; screen-refresh source
+      hook in place (`khdays_clock_set_refresh`, host feeds it from SDL3; DWM path untouched)
+- [x] `runtime/core/diag.c`: frame-pointer stack walk + dladdr on Linux (plus faults.c, memory.c,
+      session_log.c, io_guard.c ported alongside)
 
 ### 4. Build & verify
 - [x] `python3 port/tools/prepare.py --out <gen>` succeeds with the gcc preprocessor: full run completed, 24,425 rewritten files (its own ctest gates still to be run once the tree builds)
-- [ ] configure + build `khdays-native` and all test targets; iterate until clean
+- [ ] configure + build `khdays-native` and all test targets; iterate until clean (87 errors / 38
+      failed targets at the last full run — see Status for what has landed since)
+- [ ] port the process-spawning/net integration tests off Win32 (`net_test.c`, `server_test.c`,
+      `save_test.c`: fork/execv/waitpid, POSIX socket type macros over the existing net code)
 - [ ] `ctest` headless-safe subset green (gpu/sound/ui/missions/input/thread/save/net/server as applicable); document which need a display or extracted game data
 - [x] smoke-run without the ROM: the HD backend was driven end-to-end against generated media instead (`tools/extract_data.py` needs the ROM, not available here)
 

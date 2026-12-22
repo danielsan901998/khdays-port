@@ -10,11 +10,13 @@
 #include "../runtime/movies/movie_hd.h"
 #include "../runtime/movies/scenes.h"
 
-#include <direct.h>
+#if defined(_WIN32)
+#include <direct.h> /* MSVC's; the shim maps _mkdir and the directory queries off Windows */
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
-#include <windows.h>
+#include "khdays_win32.h"
 
 static int failures;
 #define CHECK(c)                                                                                                       \

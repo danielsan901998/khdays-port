@@ -16,6 +16,7 @@ extern "C" {
 }
 #include <algorithm>
 #include <chrono>
+#include <cmath> /* std::floor: MSVC's headers pull it in transitively, GCC's do not */
 #include <cstdarg>
 #include <cstring>
 #include <iostream>

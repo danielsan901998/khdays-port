@@ -11,6 +11,7 @@
 #include "../mods/names.h"
 #include "../mods/textures.h"
 #include "../../gpu/texdecode.h"
+#include "khdays_win32.h" /* _strdup (compat/khdays_win32.h maps it to strdup off Windows) */
 
 #include <stdio.h>
 #include <stdlib.h>

@@ -464,7 +464,12 @@ class Emitter(c_generator.CGenerator):
             return self.lv(node)
         t = decayed(self.type(node.expr))
         if op in ("++", "--", "p++", "p--"):
-            target = self.lv(node.expr)
+            base = node.expr
+            # The decomp increments through casts ((int *)left), whose value is no lvalue; advance the
+            # reference the cast chain names instead -- the same bytes move, and it stays assignable.
+            while isinstance(base, c_ast.Cast):
+                base = base.expr
+            target = self.lv(node.expr if base is node.expr else base)
             if isinstance(t, Pointer):
                 step = self.size_of(t.target)
                 sign = "+" if "++" in op else "-"

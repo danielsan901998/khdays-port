@@ -19,7 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "khdays_win32.h"
 #undef PlaySound /* windows.h's (winmm's), not the game's */
 
 extern int GetLanguage(void);

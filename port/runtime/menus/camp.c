@@ -18,7 +18,7 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "khdays_win32.h"
 #undef PlaySound /* the game's sequence function, not Windows' wave playback macro */
 
 extern int PlaySound(int kind, int sound);

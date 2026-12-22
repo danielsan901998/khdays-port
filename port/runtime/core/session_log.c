@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "khdays_win32.h"
 
 static FILE *file;
 static SRWLOCK lock = SRWLOCK_INIT;
@@ -24,6 +24,7 @@ static int opened_for_setting; /* this log was opened because they did */
  * stderr redirected, they go where they went. 1 when they were sent to `path`. */
 static int keep_stderr(const char *path)
 {
+#if defined(_WIN32)
     static int done;
     const HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
     if (done) {
@@ -38,6 +39,12 @@ static int keep_stderr(const char *path)
     }
     setvbuf(stderr, NULL, _IOFBF, 16384);
     return 1;
+#else
+    /* No console-less case off Windows: a terminal that started the game takes stderr, and a desktop
+     * launch has no console to take it -- there the session log keeps the port's messages. */
+    (void)path;
+    return 0;
+#endif
 }
 
 static void open_now(void)

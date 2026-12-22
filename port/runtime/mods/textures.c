@@ -12,11 +12,10 @@
 #include "../../host/app/host.h"
 #include "../../host/render/png_io.h"
 
-#include <intrin.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "khdays_win32.h"
 
 static int env_read;
 static int trace;

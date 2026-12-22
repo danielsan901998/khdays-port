@@ -1337,7 +1337,7 @@ HOOKS = {
             "                Ov022_ActorUpdate(node);\n                Ov022_TickSubObjectChain(node);\n",
             "                { extern void khdays_mp_predict_open(int node, int local);\n"
             "                  extern void khdays_mp_predict_close(void);\n"
-            "                  extern int Session_GetLocalPlayerIndex(void);\n"
+            "                  extern unsigned int Session_GetLocalPlayerIndex(void);\n"
             "                  extern int khdays_mp_predict_is_open(void);\n"
             "                  extern void func_ov022_020ad474(unsigned int *arg0);\n"
             "                  khdays_mp_predict_open(node, Session_GetLocalPlayerIndex());\n"
@@ -2939,7 +2939,9 @@ HOOKS["ov008@0207a424"] = [
 ]
 # ... Mission Mode's camp: the chosen character's model and weapon texts from its own folder -- the local player's
 # seat's (in a room the host's seat 0 is another player's: their base shown as the local player's character)
-_LOCAL_SEAT = "extern int Session_GetLocalPlayerIndex(void);\n"
+# engine.h and the definition both say unsigned; a differing declaration here is a conflicting-types
+# error for GCC/clang (MSVC takes it).
+_LOCAL_SEAT = "extern unsigned int Session_GetLocalPlayerIndex(void);\n"
 HOOKS["ov008@0205a3dc"] = [
     (  # Ov008_Menu_InitSceneObject
         "extern char gOv008BaChDefHPackPathFmt[];\n",
@@ -5469,6 +5471,48 @@ def cmake_list(name: str, paths: list[str]) -> str:
     return f"set({name}\n" + "".join(f'    "{p}"\n' for p in paths) + ")\n"
 
 
+# The SDK's call wrappers declare a helper extern and then define it static inline further down the
+# same file (an mwcc artifact upstream carries). MSVC takes that pairing; GCC and clang reject a
+# "static declaration" that follows a non-static one, with no warning to downgrade. Guard each such
+# extern so only Windows keeps it: the definition below stands alone everywhere else.
+_EXTERN_FN = re.compile(r"^(\s*)extern\s+[^;()=]*?\b(\w+)\s*\([^;]*\)\s*;\s*$")
+_STATIC_DEF = re.compile(r"^\s*(?:inline\s+)?static\s+(?:inline\s+)?[\w][\w \t*]*?\b(\w+)\s*\(")
+# Some wrappers put "static inline" on a line of its own, the definition's name below it.
+_STANDALONE_STATIC = re.compile(r"^\s*(?:inline\s+)?static\s+(?:inline\s+)?$")
+_DEF_NAME = re.compile(r"\b(\w+)\s*\(")
+
+
+def guard_extern_static(text: str) -> str:
+    lines = text.split("\n")
+    defs_at: dict[str, int] = {}
+    for i, ln in enumerate(lines):
+        s = ln.lstrip()
+        if not s or s[0] == "#" or s.startswith("//") or s.startswith("extern"):
+            continue
+        m = _STATIC_DEF.match(ln)
+        if m is None and _STANDALONE_STATIC.match(ln):
+            for j in range(i + 1, min(i + 4, len(lines))):
+                t = lines[j].lstrip()
+                if not t or t[0] == "#" or t.startswith("//") or t.startswith("/*"):
+                    continue
+                m = _DEF_NAME.search(t)
+                break
+        if m and m.group(1) not in defs_at:
+            defs_at[m.group(1)] = i
+    out: list[str] = []
+    for i, ln in enumerate(lines):
+        s = ln.strip()
+        m = None if (not s or s[0] == "#") else _EXTERN_FN.match(s)
+        if m is not None and defs_at.get(m.group(2), -1) > i:
+            indent = ln[: len(ln) - len(ln.lstrip())]
+            out.append(f"{indent}#if defined(_WIN32)")
+            out.append(ln)
+            out.append(f"{indent}#endif")
+        else:
+            out.append(ln)
+    return "\n".join(out)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "build" / "port" / "gen-x64"))
@@ -5907,7 +5951,7 @@ def main() -> int:
     compiled_path: dict[str, str] = {}
     patched = 0
     for src, rel in compiled:
-        text = texts[rel]
+        text = guard_extern_static(texts[rel])
         original = src.read_text(encoding="utf-8", errors="replace")
         path = src
         if text != original:

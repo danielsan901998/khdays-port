@@ -5,6 +5,9 @@
 cmake_minimum_required(VERSION 3.25)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)  # /Z7: no shared PDB to contend on
 project(khdays_native C CXX)
+# The port's Win32 surface (compat/khdays_win32.h): the shared runtime files and tests include it
+# instead of <windows.h> -- on Windows that header is <windows.h> itself, so nothing changes there.
+include_directories("${CMAKE_CURRENT_SOURCE_DIR}/compat")
 if(MSVC)
     enable_language(ASM_MASM)  # host/app/context_x64.asm (host/app/context.h)
 else()
@@ -43,6 +46,9 @@ else()
     # check's HTTPS (host/net/https_curl.c, libcurl); m/dl/pthread spelled out for distributions
     # whose libc does not fold them in.
     set(KHDAYS_PLATFORM_LIBS avformat avcodec swscale swresample avutil curl m dl pthread)
+    # The shared runtime and the tests call libm's functions (lround, sinf...), which MSVC's CRT folds
+    # into libc but glibc keeps apart; every target here gets it.
+    link_libraries(m)
     set(KHDAYS_SOCKET_LIBS "")
     set(KHDAYS_MOVIE_LIBS avformat avcodec swscale swresample avutil)
     set(KHDAYS_CLOCK_LIBS "")
@@ -85,6 +91,16 @@ else()
     set(KHDAYS_ZP4 "")            # the rewritten files' prelude packs 4 (port/tools/references/emit.py)
     set(KHDAYS_UTF8 "")           # GCC and clang read UTF-8 sources as UTF-8 by default
     set(KHDAYS_PERMISSIVE "")     # ... and need no conformance mode spelled out
+    # The shared files carry MSVC's `#pragma warning(suppress: ...)` lines (diagnostics the decomp's
+    # own code provokes); GCC has no such pragma, so its "unknown pragma" note would fire everywhere.
+    add_compile_options(-Wno-unknown-pragmas)
+    # The decomp's sources were written against MSVC's C89-style lenience (a call with no visible
+    # declaration assumes an int function); GCC 14 made those errors. Downgrade them to warnings so
+    # the shared code compiles as it stands -- new port code should not lean on this.
+    add_compile_options(-Wno-error=implicit-function-declaration)
+    # ... and a bare "return;" in a function that returns a value (the decomp's way of leaving the
+    # accumulator); MSVC warns, GCC 14+ and clang error.
+    add_compile_options(-Wno-error=return-mismatch)
 endif()
 
 set(KHDAYS_GEN "" CACHE PATH "Output directory of port/tools/prepare.py")
@@ -712,6 +728,7 @@ add_executable(khdays-native
     runtime/core/window.c
     runtime/core/io_guard.c
     runtime/core/memory.c
+    runtime/core/faults.c             # the fault chain (faults.h): Linux stands in for Windows' VEHs
     runtime/core/game_heap.c          # the game's two heaps over the port's region
     runtime/core/overlays.c
     runtime/core/rom.cpp

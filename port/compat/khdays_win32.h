@@ -24,17 +24,28 @@
 
 #else /* Linux and friends: the subset above, described there. */
 
+#include <dirent.h>
 #include <errno.h>
+#include <stddef.h>
 #include <pthread.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <wchar.h>
 #include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>  /* atoll (_atoi64 above) */
+#include <string.h>  /* strcasecmp, strncasecmp (_stricmp/_strnicmp above), strdup, strtok_r */
 #include <time.h>
 #include <unistd.h>
 
 /* --- types and constants -------------------------------------------------- */
 
 typedef void *HANDLE;
+typedef size_t SIZE_T; /* memory.c's window size and the stacks' rounding */
+typedef void *PVOID;
+typedef uint64_t ULONG64;
+typedef int64_t LONG64; /* signed counterpart (daycard.c, sound_bridge.c) */
+typedef unsigned char BOOLEAN; /* session_log.c's TryAcquireSRWLockExclusive result */
 typedef int BOOL;
 typedef unsigned char BYTE;
 typedef uint16_t WORD;
@@ -64,6 +75,9 @@ typedef uint64_t ULONGLONG;
 #endif
 #define INFINITE 0xFFFFFFFFu
 #define WAIT_OBJECT_0 0L
+#ifndef ERROR_COMMITMENT_LIMIT
+#define ERROR_COMMITMENT_LIMIT 14 /* as Windows reports it when commit is exhausted; shown, not raised */
+#endif
 #define WAIT_TIMEOUT 258L
 #define WAIT_FAILED 0xFFFFFFFFL
 #define INVALID_HANDLE_VALUE ((HANDLE)(intptr_t)-1)
@@ -94,6 +108,11 @@ static inline void AcquireSRWLockExclusive(SRWLOCK *lock)
 {
     pthread_mutex_lock(&lock->m);
 }
+/* session_log.c's khdays_log_close: takes the lock only if it is free, as Windows' does. */
+static inline BOOLEAN TryAcquireSRWLockExclusive(SRWLOCK *lock)
+{
+    return pthread_mutex_trylock(&lock->m) == 0 ? TRUE : FALSE;
+}
 static inline void ReleaseSRWLockExclusive(SRWLOCK *lock)
 {
     pthread_mutex_unlock(&lock->m);
@@ -106,6 +125,12 @@ static inline void AcquireSRWLockShared(SRWLOCK *lock)
 static inline void ReleaseSRWLockShared(SRWLOCK *lock)
 {
     pthread_mutex_unlock(&lock->m);
+}
+
+/* textures.c starts its table's lock at run time, as Windows code does. */
+static inline void InitializeSRWLock(SRWLOCK *lock)
+{
+    *lock = (SRWLOCK){PTHREAD_MUTEX_INITIALIZER};
 }
 
 /* Condition variables, always paired with one of the locks above. */
@@ -232,6 +257,20 @@ static inline void Sleep(DWORD dwMilliseconds)
     while (nanosleep(&request, &request) == -1) {
         /* EINTR: sleep the rest */
     }
+}
+
+/* WinMM's timer resolution (clock.c asks for 1 ms): Windows sharpens the system timer for the game;
+ * off Windows nanosleep is already as fine-grained as it gets. */
+#define TIMERR_NOERROR 0
+static inline int timeBeginPeriod(unsigned period)
+{
+    (void)period;
+    return TIMERR_NOERROR;
+}
+static inline int timeEndPeriod(unsigned period)
+{
+    (void)period;
+    return TIMERR_NOERROR;
 }
 
 static inline void YieldProcessor(void)
@@ -462,39 +501,100 @@ static inline BOOL CloseHandle(HANDLE h_handle)
 
 /* --- once-initialisation -------------------------------------------------- */
 
-typedef BOOL (*PINIT_ONCE)(void *, void *, void **);
-
+/* As Windows spells them: the object, a pointer to it (what callbacks take as their first argument,
+ * clock.c's create_wake_event among them), and the callback's type under its own name. */
 typedef struct khdays_init_once {
     pthread_mutex_t m;
     int done;
-    PINIT_ONCE function;
-    void *parameter;
-    void **context;
-} INIT_ONCE, *PINIT_ONCE_OBJECT;
+} INIT_ONCE, *PINIT_ONCE;
 
-#define INIT_ONCE_STATIC_INIT                                                                                          \
-    {                                                                                                                \
-        PTHREAD_MUTEX_INITIALIZER, 0, NULL, NULL, NULL                                                               \
+typedef BOOL (*khdays_init_once_fn)(PINIT_ONCE once, void *parameter, void **context);
+
+#define INIT_ONCE_STATIC_INIT       \
+    {                               \
+        PTHREAD_MUTEX_INITIALIZER, 0 \
     }
 
 /* Runs the callback once per object, as InitOnceExecuteOnce does (the port's uses create one event
  * each; no re-entrancy to guard beyond the flag). */
-static inline BOOL InitOnceExecuteOnce(INIT_ONCE *once, PINIT_ONCE init_fn, void *parameter, void **context)
+static inline BOOL InitOnceExecuteOnce(INIT_ONCE *once, khdays_init_once_fn init_fn,
+                                       void *parameter, void **context)
 {
     pthread_mutex_lock(&once->m);
     if (once->done) {
         pthread_mutex_unlock(&once->m);
         return TRUE;
     }
-    once->function = init_fn;
-    once->parameter = parameter;
-    once->context = context;
     once->done = 1;
     pthread_mutex_unlock(&once->m);
     return init_fn(once, parameter, context) ? TRUE : FALSE;
 }
 
 /* --- the rest of what the shared code touches ----------------------------- */
+
+/* MSVC's secure-CRT names as portable C gives them (the build defines _CRT_SECURE_NO_WARNINGS so
+ * Windows keeps its own spellings; these are for everywhere else). sscanf_s and strtok_s take the
+ * same arguments as their plain counterparts here -- the sizes MSVC adds never appear in the port's
+ * calls, and extra arguments a variadic function ignores do no harm. */
+#define sscanf_s sscanf
+#define _strdup strdup
+#define strtok_s strtok_r
+/* MSVC's case-insensitive compares and 64-bit parse as POSIX/glibc gives them. */
+#define _stricmp strcasecmp
+#define _strnicmp strncasecmp
+#define _atoi64(v) atoll(v)
+
+/* fopen_s: sets *file and returns 0 on success, an error code otherwise (display.c checks != 0). */
+static inline int fopen_s(FILE **file, const char *filename, const char *mode)
+{
+    *file = fopen(filename, mode);
+    return *file == NULL ? (errno != 0 ? errno : EINVAL) : 0;
+}
+
+/* _putenv_s: setenv(3) with overwrite, returning what MSVC's does (0 or an error code). */
+#define _putenv_s(name, value) ((setenv((name), (value), 1) == 0) ? 0 : errno)
+
+/* MSVC's one-argument mkdir as POSIX gives it. */
+#define _mkdir(path) mkdir((path), 0777)
+
+/* The current directory (movie_hd_test swaps into a scratch folder): the length Win32 reports, or 0. */
+static inline DWORD GetCurrentDirectoryA(DWORD buffer_length, char *buffer)
+{
+    if (getcwd(buffer, buffer_length) == NULL) {
+        SetLastError((DWORD)errno);
+        return 0;
+    }
+    SetLastError(0);
+    return (DWORD)strlen(buffer);
+}
+
+static inline BOOL SetCurrentDirectoryA(const char *path)
+{
+    if (chdir(path) == 0) {
+        SetLastError(0);
+        return TRUE;
+    }
+    SetLastError((DWORD)errno);
+    return FALSE;
+}
+
+/* strncpy_s as display.c uses it: with _TRUNCATE, copy at most destsz - 1 characters and NUL-terminate.
+ * (MSVC's finite-count form fails when src is shorter than count; the port never calls that.) */
+#define _TRUNCATE ((size_t)-1)
+
+static inline int strncpy_s(char *dest, size_t destsz, const char *src, size_t count)
+{
+    if (dest == NULL || src == NULL || destsz == 0) {
+        return EINVAL;
+    }
+    size_t n = 0;
+    while (n < count && n + 1 < destsz && src[n] != '\0') {
+        dest[n] = src[n];
+        ++n;
+    }
+    dest[n] = '\0';
+    return 0;
+}
 
 static inline DWORD GetEnvironmentVariableA(LPCSTR lp_name, LPSTR lp_buffer, DWORD n_size)
 {
@@ -558,6 +658,156 @@ static inline void SetLastError(DWORD dw_err_code)
     khdays_last_error = dw_err_code;
 }
 
+/* Creates a directory that is not there yet (session_log.c's saves/logs): success, or FALSE with
+ * GetLastError as errno does on Windows. An existing directory is success, as CreateDirectoryA's is
+ * when it was made by another caller in between. */
+static inline BOOL CreateDirectoryA(const char *path, void *security_attributes)
+{
+    (void)security_attributes;
+    if (mkdir(path, 0777) == 0 || errno == EEXIST) {
+        SetLastError(0);
+        return TRUE;
+    }
+    SetLastError((DWORD)errno);
+    return FALSE;
+}
+
+/* Whether a file is there, and whether it is a folder (movie_hd.c's mod checks, walk_test): only the
+ * directory bit and "not there" are ever looked at here. */
+#define INVALID_FILE_ATTRIBUTES ((DWORD)-1)
+#define FILE_ATTRIBUTE_READONLY 0x00000001u
+#define FILE_ATTRIBUTE_HIDDEN   0x00000002u
+#define FILE_ATTRIBUTE_SYSTEM   0x00000004u
+#define FILE_ATTRIBUTE_DIRECTORY 0x00000010u
+#define FILE_ATTRIBUTE_ARCHIVE  0x00000020u
+#define FILE_ATTRIBUTE_NORMAL   0x00000080u
+static inline DWORD GetFileAttributesA(const char *path)
+{
+    struct stat info;
+    if (stat(path, &info) != 0) {
+        SetLastError((DWORD)errno);
+        return INVALID_FILE_ATTRIBUTES;
+    }
+    SetLastError(0);
+    return S_ISDIR(info.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+}
+
+/* --- the process and its dialogs ------------------------------------------- */
+
+#define MB_OK 0x00000000u
+#define MB_ICONERROR 0x00000010u
+#define MB_SETFOREGROUND 0x00010000u
+#define MB_TOPMOST 0x00040000u
+
+/* Stops the process, flushing what stdio holds (session_log.c's comment on ExitProcess: the stops'
+ * messages go out with it). */
+static inline void ExitProcess(unsigned exit_code)
+{
+    fflush(stdout);
+    fflush(stderr);
+    exit((int)exit_code);
+}
+
+/* GlobalMemoryStatusEx's shape as far as the session log uses it: total and free physical memory.
+ * Linux reads sysinfo(2); elsewhere the log simply leaves its line out. */
+#if defined(__linux__)
+#include <sys/sysinfo.h>
+
+typedef struct {
+    DWORD dwLength;
+    DWORD dwMemoryLoad;
+    ULONG64 ullTotalPhys;
+    ULONG64 ullAvailPhys;
+} MEMORYSTATUSEX;
+
+static inline BOOL GlobalMemoryStatusEx(MEMORYSTATUSEX *status)
+{
+    struct sysinfo info;
+    if (status == NULL || sysinfo(&info) != 0) {
+        return FALSE;
+    }
+    status->dwLength = sizeof(MEMORYSTATUSEX);
+    status->ullTotalPhys = (ULONG64)info.totalram * (ULONG64)info.mem_unit;
+    status->ullAvailPhys = (ULONG64)info.freeram * (ULONG64)info.mem_unit;
+    status->dwMemoryLoad =
+        info.totalram != 0
+            ? (DWORD)(100u * ((unsigned long)(info.totalram - info.freeram)) / (unsigned long)info.totalram)
+            : 0u;
+    return TRUE;
+}
+#endif
+
+/* The port has no dialog box off Windows: the message goes to stderr, where a terminal shows it and
+ * a session's log keeps it. */
+static inline int MessageBoxW(void *hwnd, const wchar_t *text, const wchar_t *caption, unsigned type)
+{
+    (void)hwnd;
+    (void)type;
+    fwprintf(stderr, L"%ls: %ls\n", caption != NULL ? caption : L"", text != NULL ? text : L"");
+    return 0; /* IDOK */
+}
+
+/* UTF-8 in, code points out. Linux's wchar_t is UCS-4 (not Windows' UTF-16), so the conversion stores
+ * each character as one wchar_t -- both ends of every use in the port are this header's own.
+ * cb_multi_byte < 0 reads to the string's end; lp_unicode_string NULL asks how many characters it
+ * would take. */
+#define CP_UTF8 65001u
+#define MB_ERR_INVALID_CHARS 0x00000008u
+
+static int khdays_utf8_to_wide(const char *src, int cb_multi_byte, wchar_t *dst, int n_code_page)
+{
+    const unsigned char *s = (const unsigned char *)src;
+    const unsigned char *const end = cb_multi_byte >= 0 ? s + cb_multi_byte : NULL;
+    int count = 0;
+    while (*s != 0 && (end == NULL || s < end)) {
+        unsigned long cp;
+        int extra;
+        const unsigned char b = *s++;
+        if (b < 0x80) {
+            cp = b;
+            extra = 0;
+        } else if ((b & 0xe0) == 0xc0) {
+            cp = b & 0x1fu;
+            extra = 1;
+        } else if ((b & 0xf0) == 0xe0) {
+            cp = b & 0x0fu;
+            extra = 2;
+        } else if ((b & 0xf8) == 0xf0) {
+            cp = b & 0x07u;
+            extra = 3;
+        } else {
+            return 0; /* not UTF-8 */
+        }
+        for (int i = 0; i < extra; ++i) {
+            const unsigned char next = *s;
+            if ((next & 0xc0) != 0x80 || (end != NULL && s + 1 > end)) {
+                return 0;
+            }
+            cp = (cp << 6) | (next & 0x3fu);
+            ++s;
+        }
+        if (dst == NULL || count < n_code_page) {
+            if (dst != NULL) {
+                dst[count] = (wchar_t)cp;
+            }
+            ++count;
+        } else {
+            break; /* the room ran out */
+        }
+    }
+    return count;
+}
+
+static inline int MultiByteToWideChar(unsigned code_page, unsigned flags, const char *lp_multi_byte_string,
+                                      int cb_multi_byte, wchar_t *lp_unicode_string, int n_code_page)
+{
+    (void)flags; /* MB_ERR_INVALID_CHARS: the decode above rejects what it cannot read anyway */
+    if (code_page != CP_UTF8 && code_page != 0) {
+        return 0;
+    }
+    return khdays_utf8_to_wide(lp_multi_byte_string, cb_multi_byte, lp_unicode_string, n_code_page);
+}
+
 #endif /* _WIN32 */
 
 /* Where the port's record tables live (compat/khdays_references.h and the three files that put the
@@ -566,9 +816,10 @@ static inline void SetLastError(DWORD dw_err_code)
  * the rewritten translation units, which never see this one. */
 #ifndef KHDAYS_ALLOCATE
 #if defined(_WIN32)
-#define KHDAYS_ALLOCATE(section) __declspec(allocate(section))
+#define KHDAYS_ALLOCATE(sect) __declspec(allocate(sect))
 #else
-#define KHDAYS_ALLOCATE(section) __attribute__((used, section(section)))
+/* Not "section" as the parameter: the attribute's own name would be substituted too. */
+#define KHDAYS_ALLOCATE(sect) __attribute__((used, section(sect)))
 #endif
 #endif
 

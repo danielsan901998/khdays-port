@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "khdays_win32.h"
 #undef PlaySound
 unsigned char *khdays_window;
 unsigned char io_bytes[0x10000];

@@ -1,7 +1,7 @@
 /* Exercise the imported gait on the same reference-based memory the game uses. */
 #include "../runtime/input/walk.h"
 #include "../runtime/core/clock.h"
-#include <windows.h>
+#include "khdays_win32.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -35,7 +35,7 @@ unsigned khdays_input_game_frames(void)
 {
     return frame;
 }
-uint64_t khdays_clock_cycles(void)
+u64 khdays_clock_cycles(void) /* clock.h's u64: uint64_t is a different type off Windows */
 {
     return cycle;
 }

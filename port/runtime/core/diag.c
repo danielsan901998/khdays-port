@@ -1,6 +1,7 @@
 /* Diagnostics (runtime.h): a named stack on a crash, where a stalled game spins
  * (KHDAYS_STALL_SECONDS=N), memory watches and update traces. Names come from the build's PDB through
  * DbgHelp. */
+#define _GNU_SOURCE /* the crashing thread's registers (sys/ucontext.h keeps them behind __USE_GNU) */
 #include "../../hal/hal.h"
 #include "runtime.h"
 #include "events.h"
@@ -29,11 +30,12 @@ static unsigned khdays_cpsr_value(void)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "khdays_win32.h"
+
+#if defined(_WIN32)
 #include <dbghelp.h>
 
 static HANDLE game_thread;
-static const char *symbol_name(const void *address);
 
 /* The instruction, stack and frame pointers of a thread's context, and the
  * machine type DbgHelp walks it as. */
@@ -42,7 +44,45 @@ static const char *symbol_name(const void *address);
 #define CONTEXT_FP(c) ((c)->Rbp)
 #define MACHINE IMAGE_FILE_MACHINE_AMD64
 typedef DWORD64 Word;
+#else /* Linux and friends: dladdr for names, a frame-pointer walk for stacks (faults.h probes
+        memory), ptrace for the stall report's registers. */
 
+#include <dlfcn.h>    /* dlsym, dladdr */
+#include <execinfo.h> /* backtrace: khdays_diag_callers */
+#include <signal.h>    /* the crash reporter restores the default disposition before ending us */
+#include <ucontext.h>
+#include <sys/ptrace.h>
+#include <sys/syscall.h>
+#include <sys/ucontext.h> /* the crashing thread's registers (REG_RIP and friends) */
+#include <sys/user.h>
+#include <sys/wait.h>
+#include "faults.h"
+
+static int game_tid; /* the thread that runs the game (khdays_diag_init's), which the stall report stops */
+
+#endif
+
+static const char *symbol_name(const void *address);
+
+/* Whether a diagnostic can read `size` bytes at `ptr`: IsBadReadPtr on Windows, the kernel reading for
+ * us elsewhere -- an unmapped page comes back as an error instead of faulting us. */
+#if defined(_WIN32)
+static int khdays_can_read(const void *ptr, size_t size)
+{
+    return !IsBadReadPtr(ptr, (SIZE_T)size);
+}
+#else
+static int khdays_can_read(const void *ptr, size_t size)
+{
+    char scratch[256];
+    if (size > sizeof(scratch)) {
+        size = sizeof(scratch); /* page granularity is all a probe needs */
+    }
+    return khdays_fault_read(ptr, scratch, size);
+}
+#endif
+
+#if defined(_WIN32)
 static void print_stack(HANDLE thread, CONTEXT *context)
 {
     HANDLE process = GetCurrentProcess();
@@ -78,7 +118,104 @@ static void print_stack(HANDLE thread, CONTEXT *context)
     }
     fflush(stderr);
 }
+#else /* Linux and friends */
+/* The frame chain from (pc, bp): each frame's saved rbp and return address, read through the kernel --
+ * a bad page ends the walk instead of faulting us. A build without frame pointers ends it early;
+ * this one keeps them (-fno-omit-frame-pointer, CMakeLists.txt). */
+static void print_walk(uintptr_t pc, uintptr_t sp, uintptr_t bp)
+{
+    for (int depth = 0; depth < 48 && pc != 0; ++depth) {
+        fprintf(stderr, "  #%-2d %016llx %s\n", depth, (unsigned long long)pc, symbol_name((const void *)pc));
+        uintptr_t next_bp = 0, next_pc = 0;
+        if (!khdays_can_read((const void *)bp, 16)) {
+            break; /* no frame to follow: a leaf without one, or the walk ran off */
+        }
+        if (!khdays_fault_read((const void *)bp, &next_bp, sizeof(next_bp)) ||
+            !khdays_fault_read((const void *)(bp + sizeof(void *)), &next_pc, sizeof(next_pc))) {
+            break;
+        }
+        if (next_pc == 0 || next_bp <= sp || next_bp - sp >= 0x100000u) {
+            break; /* not a frame chain: stop here */
+        }
+        pc = next_pc;
+        bp = next_bp;
+    }
+    fflush(stderr);
+}
 
+/* The crash report (faults.h's chain stands in for Windows' unhandled filter and first-chance handler
+ * between them): signal, address, registers, the stack dump, DS-address notes, then the walk. The
+ * default disposition ends us on the instruction going again. */
+static int on_crash_fault(const KhdaysFault *fault)
+{
+    const ucontext_t *const uc = (const ucontext_t *)fault->ucontext;
+#if defined(__x86_64__)
+    const greg_t *const g = uc->uc_mcontext.gregs;
+#define KHDAYS_REG(name) ((uintptr_t)g[REG_##name])
+#endif
+    khdays_log("crash: signal %d at %p (pc %p)", fault->sig, fault->address, (const void *)fault->pc);
+    khdays_log_close();
+    fprintf(stderr, "khdays-native: signal %d at %p\n", fault->sig, fault->address);
+#if defined(__x86_64__)
+    fprintf(stderr,
+            "  rax %016llx rbx %016llx rcx %016llx rdx %016llx\n  rsi %016llx rdi %016llx rbp %016llx "
+            "rsp %016llx\n  r8 %016llx r9 %016llx r12 %016llx r13 %016llx\n",
+            (unsigned long long)KHDAYS_REG(RAX), (unsigned long long)KHDAYS_REG(RBX),
+            (unsigned long long)KHDAYS_REG(RCX), (unsigned long long)KHDAYS_REG(RDX),
+            (unsigned long long)KHDAYS_REG(RSI), (unsigned long long)KHDAYS_REG(RDI),
+            (unsigned long long)KHDAYS_REG(RBP), (unsigned long long)KHDAYS_REG(RSP),
+            (unsigned long long)KHDAYS_REG(R8), (unsigned long long)KHDAYS_REG(R9),
+            (unsigned long long)KHDAYS_REG(R12), (unsigned long long)KHDAYS_REG(R13));
+    {
+        const uintptr_t sp = KHDAYS_REG(RSP), bp = KHDAYS_REG(RBP);
+        if (bp > sp && bp - sp < 0x1000 && khdays_can_read((const void *)(sp & ~(uintptr_t)15),
+                                                           (size_t)(bp + 0x20 - (sp & ~(uintptr_t)15)))) {
+            for (uintptr_t at = sp & ~(uintptr_t)15; at < bp + 0x20; at += 16) {
+                const DWORD *w = (const DWORD *)(size_t)at;
+                fprintf(stderr, "  %p: %08x %08x %08x %08x\n", (const void *)(size_t)at,
+                        (unsigned)w[0], (unsigned)w[1], (unsigned)w[2], (unsigned)w[3]);
+            }
+        }
+    }
+#endif
+    {
+#if defined(__x86_64__)
+        uintptr_t pc = KHDAYS_REG(RIP), sp = KHDAYS_REG(RSP);
+#else
+        uintptr_t pc = fault->pc, sp = 0;
+#endif
+        if (pc >= 0x01ff8000 && pc < 0x0b000000) {
+            fprintf(stderr,
+                    "  the game jumped to DS address 0%llx as a host address: a function reference called without its native function (KHDAYS_FN)\n",
+                    (unsigned long long)pc);
+        } else if (khdays_window != NULL && pc >= (uintptr_t)(size_t)khdays_window + 0x01ff8000 &&
+                   pc < (uintptr_t)(size_t)khdays_window + 0x0b000000) {
+            fprintf(stderr,
+                    "  the game jumped into its memory at DS address 0%llx: ARM code there (a routine it copies at run time) cannot run natively\n",
+                    (unsigned long long)(pc - (uintptr_t)(size_t)khdays_window));
+        }
+        if (pc == 0 && khdays_can_read((const void *)sp, sizeof(sp))) {
+            /* a call through a null pointer: go on with the walk at its caller */
+            uintptr_t at_caller = 0;
+            khdays_fault_read((const void *)sp, &at_caller, sizeof(at_caller));
+            pc = at_caller;
+            sp += sizeof(sp);
+            fprintf(stderr, "  (called through a null pointer from:)\n");
+        }
+#if defined(__x86_64__)
+        print_walk(pc, sp, KHDAYS_REG(RBP));
+#undef KHDAYS_REG
+#else
+        print_walk(pc, sp, 0);
+#endif
+    }
+    fflush(stderr);
+    signal(fault->sig, SIG_DFL); /* the instruction goes again: the kernel's disposition ends us */
+    return 1;
+}
+#endif /* _WIN32 */
+
+#if defined(_WIN32)
 static LONG WINAPI on_crash(EXCEPTION_POINTERS *info)
 {
     khdays_log("crash: exception 0x%08lx at %p", info->ExceptionRecord->ExceptionCode,
@@ -129,6 +266,7 @@ static LONG WINAPI on_crash(EXCEPTION_POINTERS *info)
     print_stack(GetCurrentThread(), info->ContextRecord);
     return EXCEPTION_EXECUTE_HANDLER;
 }
+#endif /* _WIN32 */
 
 /* KHDAYS_DUMP="ADDRESS:LENGTH ...": with the stall report, prints DS memory as
  * words. `*ADDRESS+OFFSET:LENGTH` dumps from the pointer stored at ADDRESS,
@@ -151,14 +289,14 @@ static void dump_memory(void)
         length = *end == ':' ? (unsigned)strtoul(end + 1, &end, 0) : 4;
         p = end;
         if (indirect) {
-            if (IsBadReadPtr(KHDAYS_W(address), 4)) {
+            if (!khdays_can_read(KHDAYS_W(address), 4)) {
                 fprintf(stderr, "*%08x: not readable\n", address);
                 continue;
             }
             address = *(volatile unsigned *)KHDAYS_W(address);
         }
         address += offset;
-        if (IsBadReadPtr(KHDAYS_W(address), length)) {
+        if (!khdays_can_read(KHDAYS_W(address), length)) {
             fprintf(stderr, "%08x: not readable\n", address);
             continue;
         }
@@ -172,6 +310,7 @@ static void dump_memory(void)
     }
 }
 
+#if defined(_WIN32)
 /* KHDAYS_STALL_SAMPLES=N: before the stall report, N samples of the game thread's stack a millisecond
  * apart, and the functions found on them most often. */
 static void sample_stacks(int samples)
@@ -248,12 +387,16 @@ static void sample_stacks(int samples)
         hits[best] = -hits[best];
     }
 }
+#endif
 
 static DWORD WINAPI watchdog(void *parameter)
 {
+#if defined(_WIN32)
     CONTEXT context;
+#endif
     const char *samples = getenv("KHDAYS_STALL_SAMPLES");
     Sleep((DWORD)(size_t)parameter * 1000);
+#if defined(_WIN32)
     if (samples != NULL && atoi(samples) > 0) {
         sample_stacks(atoi(samples));
     }
@@ -262,6 +405,36 @@ static DWORD WINAPI watchdog(void *parameter)
     GetThreadContext(game_thread, &context);
     fprintf(stderr, "khdays-native: still running after %u s; the game thread is at:\n", (unsigned)(size_t)parameter);
     print_stack(game_thread, &context);
+#else
+    if (samples != NULL && samples[0] != '\0' && atoi(samples) > 0) {
+        fprintf(stderr,
+                "khdays-native: KHDAYS_STALL_SAMPLES needs the thread APIs Windows gives; one report stands in\n");
+    }
+    fprintf(stderr, "khdays-native: still running after %u s; the game thread is at:\n", (unsigned)(size_t)parameter);
+    /* its registers through ptrace: attaching stops it, we read and walk them, then let it go */
+    {
+        uintptr_t pc = 0, sp = 0, bp = 0;
+        const int stopped = ptrace(PTRACE_ATTACH, game_tid, NULL, NULL) == 0 && waitpid(game_tid, NULL, 0) == game_tid;
+#if defined(__x86_64__)
+        if (stopped) {
+            struct user_regs_struct regs;
+            if (ptrace(PTRACE_GETREGS, game_tid, NULL, &regs) == 0) {
+                pc = (uintptr_t)regs.rip;
+                sp = (uintptr_t)regs.rsp;
+                bp = (uintptr_t)regs.rbp;
+            }
+        }
+#endif
+        if (pc != 0 || sp != 0) {
+            print_walk(pc, sp, bp);
+        } else {
+            fprintf(stderr, "  (could not stop the game thread: gdb -p %d works)\n", (int)getpid());
+        }
+        if (stopped) {
+            ptrace(PTRACE_DETACH, game_tid, NULL, NULL);
+        }
+    }
+#endif
     dump_memory();
     /* The SDK's threads: OSi_ThreadInfo (0x02044330) current and list, each
      * OSThread with state at +0x64, next at +0x68, priority at +0x70. */
@@ -279,7 +452,7 @@ static DWORD WINAPI watchdog(void *parameter)
     ExitProcess(5);
 }
 
-#if defined(_DEBUG)
+#if defined(_DEBUG) && defined(_MSC_VER)
 #include <rtcapi.h>
 
 /* The debug build's run-time checks (/RTC1) catch a local read before any write. On the ARM9 that
@@ -328,6 +501,7 @@ static int __cdecl on_runtime_check(int type, const wchar_t *file, int line, con
 
 static DWORD game_thread_id; /* the thread that runs the game (main's) */
 
+#if defined(_WIN32)
 /* Last in the vectored chain: reports an exception no runtime handler took, before the structured
  * handlers see it (a broken chain there would hide it). */
 static LONG CALLBACK on_unhandled_first(EXCEPTION_POINTERS *info)
@@ -463,13 +637,25 @@ static void watch_init(void)
         fprintf(stderr, "watch: %d DS addresses watched for writes\n", watched_count);
     }
 }
+#else /* Linux and friends: no debug registers to reach; gdb's watchpoints do the same job */
+static void watch_init(void)
+{
+    const char *list = getenv("KHDAYS_WATCH");
+    if (list != NULL && list[0] != '\0') {
+        fprintf(stderr,
+                "khdays-native: KHDAYS_WATCH needs the processor's debug registers, which this build cannot reach "
+                "(gdb -p <pid> with watchpoints does)\n");
+    }
+}
+#endif
 
 void khdays_diag_init(void)
 {
     game_thread_id = GetCurrentThreadId();
+#if defined(_WIN32)
     AddVectoredExceptionHandler(0, on_unhandled_first);
     const char *stall = getenv("KHDAYS_STALL_SECONDS");
-#if defined(_DEBUG)
+#if defined(_DEBUG) && defined(_MSC_VER)
     _RTC_SetErrorFuncW(on_runtime_check);
 #endif
     SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
@@ -481,6 +667,15 @@ void khdays_diag_init(void)
                         DUPLICATE_SAME_ACCESS);
         CreateThread(NULL, 0, watchdog, (void *)(size_t)atoi(stall), 0, NULL);
     }
+#else
+    const char *stall = getenv("KHDAYS_STALL_SECONDS");
+    game_tid = (int)syscall(SYS_gettid); /* the stall report stops this thread through ptrace */
+    khdays_fault_add(on_crash_fault);    /* last in the chain: reports what nothing else took */
+    watch_init();
+    if (stall != NULL && atoi(stall) > 0) {
+        CreateThread(NULL, 0, watchdog, (void *)(size_t)atoi(stall), 0, NULL);
+    }
+#endif
 }
 
 /* printf to stderr, for a temporary hook in the game's C (prepare.py HOOKS). */
@@ -495,21 +690,33 @@ void khdays_debugf(const char *format, ...)
 
 void khdays_diag_stack(void)
 {
+#if defined(_WIN32)
     CONTEXT context;
     RtlCaptureContext(&context);
     print_stack(GetCurrentThread(), &context);
+#else
+    /* the frame chain from here: the first line is this function's caller, where the game is */
+    const uintptr_t bp = (uintptr_t)__builtin_frame_address(0);
+    print_walk((uintptr_t)__builtin_return_address(0), bp, bp);
+#endif
 }
 
 unsigned long long khdays_diag_symbol(const char *name)
 {
+#if defined(_WIN32)
     char buffer[sizeof(SYMBOL_INFO) + 256];
     SYMBOL_INFO *symbol = (SYMBOL_INFO *)buffer;
     symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
     symbol->MaxNameLen = 255;
     return SymFromName(GetCurrentProcess(), name, symbol) ? (unsigned long long)symbol->Address : 0;
+#else
+    void *const found = dlsym(RTLD_DEFAULT, name); /* the program's own symbols first, then libraries' */
+    return found != NULL ? (unsigned long long)(uintptr_t)found : 0;
+#endif
 }
 
 /* The name of the native function at `address`, for traces. */
+#if defined(_WIN32)
 static const char *symbol_name(const void *address)
 {
     static char buffer[sizeof(SYMBOL_INFO) + 256];
@@ -539,6 +746,28 @@ static const char *symbol_name(const void *address)
     }
     return "?";
 }
+#else /* Linux and friends: dladdr's nearest symbol, else the module it lies in and the offset */
+static const char *symbol_name(const void *address)
+{
+    static char name[256];
+    Dl_info info;
+    if (address == NULL) {
+        return "-";
+    }
+    if (dladdr(address, &info) != 0 && info.dli_sname != NULL) {
+        snprintf(name, sizeof(name), "%s+0x%llx", info.dli_sname,
+                 (unsigned long long)((const char *)address - (const char *)info.dli_saddr));
+        return name;
+    }
+    if (dladdr(address, &info) != 0 && info.dli_fname != NULL) {
+        const char *slash = strrchr(info.dli_fname, '/');
+        snprintf(name, sizeof(name), "%s+0x%llx", slash != NULL ? slash + 1 : info.dli_fname,
+                 (unsigned long long)((const char *)address - (const char *)info.dli_fbase));
+        return name;
+    }
+    return "?";
+}
+#endif
 
 const char *khdays_diag_function_at(const void *address)
 {
@@ -547,6 +776,7 @@ const char *khdays_diag_function_at(const void *address)
 
 void khdays_diag_callers(char *out, int size, int skip)
 {
+#if defined(_WIN32)
     void *frames[24];
     const USHORT count = CaptureStackBackTrace((DWORD)skip + 1, 24, frames, NULL);
     out[0] = '\0';
@@ -556,6 +786,21 @@ void khdays_diag_callers(char *out, int size, int skip)
         }
         strncat_s(out, (size_t)size, symbol_name(frames[i]), _TRUNCATE);
     }
+#else
+    void *frames[24];
+    const int count = backtrace(frames, (int)(sizeof(frames) / sizeof(frames[0])));
+    size_t used = 0;
+    out[0] = '\0';
+    /* frames[0] is this function's own frame: `skip` more above it, as CaptureStackBackTrace skips */
+    for (int i = skip + 1; i < count; ++i) {
+        const char *const sep = i > skip + 1 ? " < " : "";
+        const int n = snprintf(out + used, (size_t)(size - used), "%s%s", sep, symbol_name(frames[i]));
+        if (n < 0 || (size_t)n >= (size_t)(size - used)) {
+            break; /* truncated: out stays as it is, NUL-terminated */
+        }
+        used += (size_t)n;
+    }
+#endif
 }
 
 /* KHDAYS_TRACE_SCRIPT: prints each step of the action-script interpreter (func_02020e58) that differs
@@ -603,6 +848,25 @@ void khdays_trace_script(void *st, void *entry)
  * one, -1 and -2 are markers, anything else must be native code. */
 static void check_update(intptr_t fn, intptr_t next); /* native addresses */
 
+/* Whether `address` lies in this program's own image, as code or data: Windows checks its PE headers'
+ * SizeOfImage; Linux asks dladdr whether any loaded module holds it (data and code alike, as Windows
+ * accepts anything in its image). A heap reference -- the bug this catches -- answers no to both. */
+#if defined(_WIN32)
+static int in_native_image(intptr_t address)
+{
+    extern char __ImageBase;
+    const u8 *base = (const u8 *)&__ImageBase;
+    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(base + ((const IMAGE_DOS_HEADER *)base)->e_lfanew);
+    return (const u8 *)address >= base && (const u8 *)address < base + nt->OptionalHeader.SizeOfImage;
+}
+#else
+static int in_native_image(intptr_t address)
+{
+    Dl_info info;
+    return dladdr((const void *)address, &info) != 0 && info.dli_fbase != NULL;
+}
+#endif
+
 /* `fn` and `next` are function references: looked up, checked and named. */
 void khdays_check_update(int fn, int next)
 {
@@ -626,10 +890,7 @@ void khdays_check_update(int fn, int next)
 
 static void check_update(intptr_t fn, intptr_t next)
 {
-    extern char __ImageBase;
     static int trace = -1;
-    const IMAGE_NT_HEADERS *nt;
-    const u8 *base = (const u8 *)&__ImageBase;
     khdays_input_update_ran((khdays_uptr)fn);
     khdays_cinelist_update_ran((khdays_uptr)fn);
     khdays_daycard_update_ran((khdays_uptr)fn);
@@ -684,8 +945,7 @@ static void check_update(intptr_t fn, intptr_t next)
     if (next == 0 || next == -1 || next == -2) {
         return;
     }
-    nt = (const IMAGE_NT_HEADERS *)(base + ((const IMAGE_DOS_HEADER *)base)->e_lfanew);
-    if ((const u8 *)next >= base && (const u8 *)next < base + nt->OptionalHeader.SizeOfImage) {
+    if (in_native_image(next)) {
         return;
     }
     fprintf(stderr,

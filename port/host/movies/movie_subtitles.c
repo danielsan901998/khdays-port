@@ -11,7 +11,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
 
 typedef struct Line {
     int first, end, x, y, u, v, w, h;

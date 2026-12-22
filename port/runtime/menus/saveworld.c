@@ -10,7 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "khdays_win32.h"
 
 /* The mission worlds' archives (mi/wd/wd_<code>) and the world each shows. eh and tw: the Castle and
  * the city round it; zz: none of the story's. */

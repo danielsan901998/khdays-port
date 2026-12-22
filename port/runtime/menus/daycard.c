@@ -8,7 +8,7 @@
 #include "khdays_ds_symbols.h"
 
 #include <string.h>
-#include <windows.h>
+#include "khdays_win32.h"
 
 extern int GetLanguage(void);
 extern int Ov004_StepSceneFrame(void);

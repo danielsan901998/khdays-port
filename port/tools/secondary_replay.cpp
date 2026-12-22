@@ -8,6 +8,7 @@
 #include "khdays/assets/kh2_bar.h"
 #include "khdays/assets/kh2_mdlx.h"
 #include "khdays/assets/kh2_motion.h"
+#include "khdays_win32.h" /* fopen_s off MSVC (compat/khdays_win32.h) */
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"

@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "khdays_win32.h" /* the secure-CRT names the mission paths compare with (_stricmp...) */
 
 extern KhdaysRef ExpHeap_AllocOrDefault(unsigned int size, int align, KhdaysRef heap);
 extern void NNS_FndFreeToExpHeap(KhdaysRef heap, KhdaysRef block);

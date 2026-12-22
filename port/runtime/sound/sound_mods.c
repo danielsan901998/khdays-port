@@ -12,7 +12,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "khdays_win32.h"
+#if !defined(_WIN32)
+#include <dirent.h> /* opendir/readdir in place of FindFirstFileA/FindNextFileA */
+#endif
 
 /* The decoded files kept, at most (a few minutes of stereo music is tens of
  * MB): past it, the least recently used that nothing plays are let go, and
@@ -145,10 +148,17 @@ static int any_mod_has(const char *sub)
             continue;
         }
         snprintf(folder, sizeof(folder), "%s/%s", path, sub);
+#if defined(_WIN32)
         attributes = GetFileAttributesA(folder);
         if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
             return 1;
         }
+#else
+        struct stat info;
+        if (stat(folder, &info) == 0 && S_ISDIR(info.st_mode)) {
+            return 1;
+        }
+#endif
     }
     return 0;
 }
@@ -255,15 +265,53 @@ static Entry *entry_of_file(const char *path, const char *name)
  * not among the entries). */
 static Entry silence = {"silence", "none", {0}, READY, {32768, 1, 0, NULL, 0, 0, 0}, 0, 0, NULL};
 
+#if defined(_WIN32)
 /* Whether a found file is a folder of its own (not "." or ".."). */
 static int is_folder(const WIN32_FIND_DATAA *found)
 {
     return (found->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && found->cFileName[0] != '.';
 }
+#endif
 
 /* A mod's sequence archive's entries (<mod>/sounds/seqarc/<archive>/<entry>.*), queued to decode. */
 static void decode_archive_ahead(const char *mod_path, const char *archive)
 {
+#if !defined(_WIN32)
+    /* The folder itself in place of a wildcard pattern: every entry but the folders and "."/"..", as
+     * FindFirstFileA's walk saw them. */
+    char folder[600];
+    DIR *dir;
+    struct dirent *item;
+    snprintf(folder, sizeof(folder), "%s/sounds/seqarc/%s", mod_path, archive);
+    dir = opendir(folder);
+    if (dir == NULL) {
+        return;
+    }
+    while ((item = readdir(dir)) != NULL) {
+        char full[900];
+        char identifier[160];
+        struct stat info;
+        const char *dot = strrchr(item->d_name, '.');
+        Entry *e;
+        if (strcmp(item->d_name, ".") == 0 || strcmp(item->d_name, "..") == 0) {
+            continue;
+        }
+        snprintf(full, sizeof(full), "%s/%s", folder, item->d_name);
+        if (stat(full, &info) == 0 && S_ISDIR(info.st_mode)) {
+            continue; /* a folder of its own */
+        }
+        if (dot == NULL) {
+            continue;
+        }
+        /* the mods' order picks the file (entry_find), whichever mod it was seen in */
+        snprintf(identifier, sizeof(identifier), "seqarc/%s/%.*s", archive, (int)(dot - item->d_name), item->d_name);
+        e = entry_find(identifier);
+        if (e != NULL && e->state == LET_GO) {
+            enqueue(e, 0);
+        }
+    }
+    closedir(dir);
+#else
     char pattern[600];
     WIN32_FIND_DATAA file;
     HANDLE found;
@@ -288,6 +336,7 @@ static void decode_archive_ahead(const char *mod_path, const char *archive)
         }
     } while (FindNextFileA(found, &file));
     FindClose(found);
+#endif
 }
 
 /* The voices' streams the mods have (sounds/strm/<name>, a stream of a voices' player: PLAYER_STRM_V01's
@@ -337,6 +386,7 @@ static void decode_entries_ahead(const KhdaysSoundArchive *sdat)
     }
     for (int i = 0; i < khdays_mods_started_count(); ++i) {
         const char *path = khdays_mods_started_path(i);
+#if defined(_WIN32)
         char pattern[600];
         WIN32_FIND_DATAA archive;
         HANDLE archives;
@@ -354,6 +404,30 @@ static void decode_entries_ahead(const KhdaysSoundArchive *sdat)
             }
         } while (FindNextFileA(archives, &archive));
         FindClose(archives);
+#else
+        /* The seqarc folder's own entries in place of a wildcard pattern: each one that is a folder,
+         * as FindFirstFileA's walk saw them. */
+        char folder[600];
+        DIR *dir;
+        struct dirent *item;
+        if (path == NULL) {
+            continue;
+        }
+        snprintf(folder, sizeof(folder), "%s/sounds/seqarc", path);
+        dir = opendir(folder);
+        if (dir == NULL) {
+            continue;
+        }
+        while ((item = readdir(dir)) != NULL) {
+            char full[900];
+            struct stat info;
+            snprintf(full, sizeof(full), "%s/%s", folder, item->d_name);
+            if (stat(full, &info) == 0 && S_ISDIR(info.st_mode) && item->d_name[0] != '.') {
+                decode_archive_ahead(path, item->d_name);
+            }
+        }
+        closedir(dir);
+#endif
     }
 }
 

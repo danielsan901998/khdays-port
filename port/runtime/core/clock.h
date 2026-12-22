@@ -33,6 +33,13 @@ double khdays_clock_rate(void);
  * stays off while the time is held. KHDAYS_SCREEN_LOCK=off turns it off; =HZ takes the screen for one
  * at that rate (testing on another screen); KHDAYS_TRACE_LOCK says where the VBlanks fall. */
 void khdays_clock_lock_screen(int on);
+
+/* The display's refresh rate in Hz, from the host (host/app/window.c reads it from SDL's mode of the
+ * window's display; 0 while it does not know one). Windows takes the rate from its compositor at each
+ * VBlank instead and ignores this. Without a rate the screen's lock does not engage -- the sound-rate
+ * ratio still compensates (docs/PLATFORM.md, PLAN.md). */
+void khdays_clock_set_refresh(double hz);
+
 void khdays_clock_vblank(u64 vblank);
 
 /* The game is held by stopping its time: nothing comes due, and let go, time goes on from the same

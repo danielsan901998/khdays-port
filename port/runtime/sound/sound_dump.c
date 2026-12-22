@@ -15,7 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "khdays_win32.h"
 
 #define RENDER_RATE 48000u
 #define RENDER_LIMIT 600u /* seconds */
@@ -65,6 +65,7 @@ static uint32_t rd32(const uint8_t *p)
  * a .git), into `repository`; 0 if none. */
 static int repository_of(const char *path, char *repository, size_t size)
 {
+#if defined(_WIN32)
     char at[MAX_PATH];
     snprintf(at, sizeof(at), "%s", path);
     for (;;) {
@@ -81,21 +82,53 @@ static int repository_of(const char *path, char *repository, size_t size)
         }
         *slash = '\0';
     }
+#else
+    /* The same walk over '/' separators: the nearest directory above `path` that holds a .git. */
+    char at[MAX_PATH];
+    snprintf(at, sizeof(at), "%s", path);
+    for (;;) {
+        char git[MAX_PATH + 8];
+        struct stat info;
+        char *slash;
+        snprintf(git, sizeof(git), "%s/.git", at);
+        if (stat(git, &info) == 0) {
+            snprintf(repository, size, "%s", at);
+            return 1;
+        }
+        slash = strrchr(at, '/');
+        if (slash == NULL || slash == at) {
+            return 0; /* no directory above: not inside a repository */
+        }
+        *slash = '\0';
+    }
+#endif
 }
 
 /* Inside a repository only under its saves\ (sound_dump.h). */
 int khdays_dump_allowed(const char *directory, char *full, size_t size)
 {
     char repository[MAX_PATH], saves[MAX_PATH + 8];
+#if defined(_WIN32)
     if (GetFullPathNameA(directory, (DWORD)size, full, NULL) == 0) {
+#else
+    /* realpath's answer is the fully resolved path; a directory that is not there fails it, as
+     * GetFullPathNameA fails a malformed one. */
+    if (realpath(directory, full) == NULL) {
+#endif
         fprintf(stderr, "dump: %s is not a path\n", directory);
         return 0;
     }
     if (!repository_of(full, repository, sizeof(repository))) {
         return 1;
     }
+#if defined(_WIN32)
     snprintf(saves, sizeof(saves), "%s\\saves", repository);
     if (_strnicmp(full, saves, strlen(saves)) == 0 && (full[strlen(saves)] == '\0' || full[strlen(saves)] == '\\')) {
+#else
+    /* Linux paths are case-sensitive and '/'-separated. */
+    snprintf(saves, sizeof(saves), "%s/saves", repository);
+    if (strncmp(full, saves, strlen(saves)) == 0 && (full[strlen(saves)] == '\0' || full[strlen(saves)] == '/')) {
+#endif
         return 1;
     }
     fprintf(stderr,

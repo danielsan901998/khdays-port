@@ -3,7 +3,7 @@
 
 #include "../core/events.h"
 
-#include <windows.h>
+#include "khdays_win32.h"
 
 extern void Ov002_TickSceneFadeIn(void);
 extern void Ov002_TickSceneFadeOut(void);

@@ -2,8 +2,10 @@
  * the screen's lock sets. */
 #include "clock.h"
 
-#include <windows.h>
-#include <dwmapi.h>
+#include "khdays_win32.h"
+#if defined(_WIN32)
+#include <dwmapi.h> /* the compositor's timing: DWM_TIMING_INFO */
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,6 +105,16 @@ static LONGLONG counter_at(u64 cycle)
 
 /* The screen's lock (clock.h). */
 static volatile LONG lock_screen;  /* the host's: a window shows the game */
+#if !defined(_WIN32)
+/* The display's rate from the host (khdays_clock_set_refresh), in Hz; 0 until it knows one. A plain
+ * double, read at each VBlank and written when the mode changes: worst case one frame runs at a rate
+ * just overwritten. */
+static volatile double lock_refresh_hz;
+void khdays_clock_set_refresh(double hz)
+{
+    lock_refresh_hz = hz > 0.0 ? hz : 0.0;
+}
+#endif
 static int lock_trace = -1;        /* KHDAYS_TRACE_LOCK: the phase every 300 VBlanks */
 static double lock_test_hz = -1.0; /* KHDAYS_SCREEN_LOCK=HZ: a screen at that rate, whatever this one's (testing) */
 
@@ -117,10 +129,13 @@ void khdays_clock_vblank(u64 vblank)
      * presented meanwhile), and how hard each VBlank's error pulls the rate */
     static const double lead_ms = 6.0, pull = 0.05, reach = 0.005;
     static unsigned traced;
-    DWM_TIMING_INFO info;
+#if defined(_WIN32)
+    DWM_TIMING_INFO info; /* the compositor's timing */
+#endif
     const double ds_frame = (double)KHDAYS_CYCLES_PER_FRAME / KHDAYS_CLOCK_HZ * (double)frequency.QuadPart;
     double refresh, phase, error, wanted;
-    LONGLONG when;
+    LONGLONG when, period;   /* the screen's refresh in counter ticks */
+    LONGLONG vblank_ref;     /* where its VBlanks fall: DWM's on Windows, the game's start here */
     int refreshes;
     if (lock_trace < 0) {
         const char *test = getenv("KHDAYS_SCREEN_LOCK");
@@ -128,6 +143,7 @@ void khdays_clock_vblank(u64 vblank)
         lock_test_hz = test != NULL ? atof(test) : 0.0;
     }
     const LONG screen = InterlockedCompareExchange(&lock_screen, 0, 0);
+#if defined(_WIN32)
     ZeroMemory(&info, sizeof(info));
     info.cbSize = sizeof(info);
     if (!screen || paused || FAILED(DwmGetCompositionTimingInfo(NULL, &info)) || info.qpcRefreshPeriod == 0) {
@@ -142,14 +158,30 @@ void khdays_clock_vblank(u64 vblank)
         set_rate(1.0);
         return;
     }
+    period = info.qpcRefreshPeriod;
+    vblank_ref = info.qpcVBlank;
     if (lock_test_hz > 0.0) {
         /* refreshes from the game's start on, at that rate */
-        info.qpcRefreshPeriod = (QPC_TIME)((double)frequency.QuadPart / lock_test_hz);
-        info.qpcVBlank = (QPC_TIME)start.QuadPart;
+        period = (LONGLONG)((double)frequency.QuadPart / lock_test_hz);
+        vblank_ref = start.QuadPart;
     }
+#else
+    /* The host feeds the display's rate from SDL's mode (khdays_clock_set_refresh); KHDAYS_SCREEN_LOCK=HZ
+     * takes a screen at that rate whatever this one is. Without either, the lock does not engage. */
+    const double hz = lock_test_hz > 0.0 ? lock_test_hz : lock_refresh_hz;
+    if (!screen || paused || hz <= 0.0) {
+        if (lock_trace && ++traced % 300 == 0) {
+            fprintf(stderr, "lock: off (screen %ld, held %d, refresh %.2f Hz)\n", (long)screen, paused, hz);
+        }
+        set_rate(1.0);
+        return;
+    }
+    period = (LONGLONG)((double)frequency.QuadPart / hz);
+    vblank_ref = start.QuadPart; /* the game's own VBlanks pace it: no presentation timing to read */
+#endif
     /* the screen's refreshes a VBlank: one at 60 Hz, two at 120 Hz; none that fits at 75 or 144 Hz */
-    refreshes = (int)(ds_frame / (double)info.qpcRefreshPeriod + 0.5);
-    refresh = (double)info.qpcRefreshPeriod * (refreshes > 0 ? refreshes : 1);
+    refreshes = (int)(ds_frame / (double)period + 0.5);
+    refresh = (double)period * (refreshes > 0 ? refreshes : 1);
     if (refreshes < 1 || refresh / ds_frame < 0.99 || refresh / ds_frame > 1.01) {
         set_rate(1.0);
         return;
@@ -157,7 +189,7 @@ void khdays_clock_vblank(u64 vblank)
     /* the VBlank's place in the screen's frame (when it was due: the game's thread takes it a little
      * later), and how far from where it should be (-half to half) */
     when = counter_at(vblank);
-    phase = fmod((double)(when - (LONGLONG)info.qpcVBlank), refresh);
+    phase = fmod((double)(when - vblank_ref), refresh);
     phase = phase < 0.0 ? phase + refresh : phase;
     error = phase - (refresh - lead_ms / 1000.0 * (double)frequency.QuadPart);
     error -= refresh * floor(error / refresh + 0.5);

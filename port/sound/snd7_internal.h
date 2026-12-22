@@ -10,6 +10,17 @@
 
 #include <stdint.h>
 
+/* noreturn, as hal.h defines it (the sound module never sees that header; the guard keeps one
+ * definition if a translation unit ever includes both). */
+#ifndef KHDAYS_NORETURN
+#if defined(_MSC_VER)
+#define KHDAYS_NORETURN __declspec(noreturn)
+#else
+// Not C17's _Noreturn: some of these headers are included by C++ translation units too.
+#define KHDAYS_NORETURN __attribute__((noreturn))
+#endif
+#endif
+
 /* --- The driver's world ------------------------------------------------------------ */
 
 extern KhdaysSoundHw *snd7_channels;    /* the sixteen channels it drives */
@@ -202,7 +213,7 @@ void snd7_interval_timer_stop(void);  /* 0x037fefb4 */
 
 /* What the ARM7 would do past what the port models (a printf format):
  * said, and the port stops. */
-__declspec(noreturn) void snd7_stop(const char *format, ...);
+KHDAYS_NORETURN void snd7_stop(const char *format, ...);
 
 void snd7_command_init(void);             /* 0x03801ed8 */
 void snd7_command_process(void);          /* 0x03801f1c */

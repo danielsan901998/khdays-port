@@ -31,8 +31,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
-#ifdef _WIN32
+#if defined(_WIN32)
+#include <windows.h> /* the console's attach: GetStdHandle, AttachConsole, freopen_s */
 #include <direct.h>
 #define change_folder _chdir
 #else
@@ -44,6 +44,13 @@ extern int khdays_export_heart_model(const char *input, const char *output);
 extern int khdays_export_kh2_object(int argc, char **argv); /* tools/kh2_object_export.cpp */
 extern void khdays_NitroMain(void);                         /* the decomp's main, renamed at build */
 extern void _fp_init(void);
+#if !defined(_WIN32)
+/* MSVC's CRT floating-point init, called from the crt0 chain below; GCC and Clang need nothing of
+ * the kind, so there is no symbol to link against. */
+void _fp_init(void)
+{
+}
+#endif
 extern void NitroStartUp(void);
 extern void __call_static_initializers(void);
 extern void AutoloadCallback(void);
@@ -191,6 +198,7 @@ static void take_working_folder(void)
     fprintf(stderr, "khdays-native: %s\n", working_folder_note);
 }
 
+#if defined(_WIN32)
 /* Whether a standard handle is unset (nothing given to the process for that stream). */
 static int std_handle_free(DWORD which)
 {
@@ -215,6 +223,13 @@ static void attach_parent_console(void)
             (void)freopen_s(&f, "CONIN$", "r", stdin);
     }
 }
+#else
+/* Off Windows the streams already go where they were given: a terminal's, or wherever the desktop's
+ * launcher sent them. There is no console to attach to. */
+static void attach_parent_console(void)
+{
+}
+#endif
 
 /* A native plugin's line (runtime/plugins/plugins.h): in the mods' log, which also writes it to the session log. */
 static void plugin_said(const char *mod_id, const char *text)

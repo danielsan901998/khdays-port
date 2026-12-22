@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "khdays_win32.h" /* the secure-CRT names the script's parsing uses (_strdup, strtok_s...) */
 
 #define DIRECTIONS (KHDAYS_KEY_UP | KHDAYS_KEY_DOWN | KHDAYS_KEY_LEFT | KHDAYS_KEY_RIGHT)
 
@@ -125,7 +126,7 @@ static const struct {
     {"MENU_RIGHT", KHDAYS_ACTION_MENU_RIGHT},
 };
 
-__declspec(noreturn) static void bad_script(const char *item)
+KHDAYS_NORETURN static void bad_script(const char *item)
 {
     fprintf(stderr, "KHDAYS_INPUT: cannot read \"%s\"\n", item);
     exit(2);

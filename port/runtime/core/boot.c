@@ -12,7 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "khdays_win32.h"
 
 #define U16(address) (*(volatile u16 *)KHDAYS_W(address))
 #define U32(address) (*(volatile u32 *)KHDAYS_W(address))

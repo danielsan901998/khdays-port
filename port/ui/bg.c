@@ -4,6 +4,8 @@
 #include "../runtime/core/origin.h"
 #include "../runtime/core/vram.h"
 
+#include <stddef.h> /* NULL: nothing else in here pulls it in off Windows */
+
 const uint8_t *khdays_bg_memory(int engine, uint32_t address)
 {
     const KhdaysVramPages *pages = khdays_vram_pages();

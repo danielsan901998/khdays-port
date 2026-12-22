@@ -893,6 +893,27 @@ static int host_thread(void *unused)
             }
         }
         animating = khdays_settings_is_open();
+        /* the screen's lock reads the display's rate from SDL (clock.h): asked again when the window
+         * changes displays and now and then, as monitors' modes do. Windows takes it from its own
+         * compositor instead and ignores this. */
+        {
+            static SDL_DisplayID refresh_display; /* 0: never asked */
+            static int refresh_frames;
+            const SDL_DisplayID screen = SDL_GetDisplayForWindow(window);
+            if (screen != refresh_display || ++refresh_frames >= 90) {
+                const SDL_DisplayMode *mode = SDL_GetDesktopDisplayMode(screen);
+                double hz = 0.0;
+                refresh_display = screen;
+                refresh_frames = 0;
+                if (mode != NULL) {
+                    /* the precise rate when the display gives one, else its rounded figure */
+                    hz = mode->refresh_rate_numerator > 0 && mode->refresh_rate_denominator > 0
+                             ? (double)mode->refresh_rate_numerator / (double)mode->refresh_rate_denominator
+                             : mode->refresh_rate;
+                }
+                khdays_clock_set_refresh(hz);
+            }
+        }
         /* the DS's VBlank kept just before the screen's refresh (clock.h), but in a multiplayer session
          * (the players' games keep one time) or minimized; KHDAYS_SCREEN_LOCK=off for comparing */
         khdays_clock_lock_screen(

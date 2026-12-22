@@ -13,7 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "khdays_win32.h"
 
 #define LOOK_EVERY 8    /* VBlanks between looks at what is shown */
 #define WRITE_EVERY 300 /* VBlanks between writes of what changed */

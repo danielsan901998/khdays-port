@@ -40,9 +40,11 @@ static __inline khdays_function_pointer khdays_host_function(khdays_ref referenc
  * which platform placed them). compat/khdays_win32.h defines it identically for host files. */
 #ifndef KHDAYS_ALLOCATE
 #if defined(_WIN32)
-#define KHDAYS_ALLOCATE(section) __declspec(allocate(section))
+#define KHDAYS_ALLOCATE(sect) __declspec(allocate(sect))
 #else
-#define KHDAYS_ALLOCATE(section) __attribute__((used, section(section)))
+/* The parameter is not named "section": the attribute's own name would be substituted too,
+ * and a macro replaces every occurrence of its parameters. */
+#define KHDAYS_ALLOCATE(sect) __attribute__((used, section(sect)))
 #endif
 #endif
 
