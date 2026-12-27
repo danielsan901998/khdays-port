@@ -57,6 +57,10 @@ typedef struct {
     KhdaysRef reference;
     khdays_function_pointer function;
 } FunctionRecord;
+/* The walk below steps one sizeof after another: the records (mirrored from compat/khdays_references.h)
+ * pack contiguously only while each record's size is a multiple of its alignment. */
+_Static_assert(sizeof(FunctionRecord) % 8 == 0,
+               ".khfr$m records must pack one sizeof apart: sort_numbered() walks them contiguously");
 
 #if defined(_WIN32)
 #pragma section(".khfr$a", read)

@@ -58,6 +58,9 @@ struct khdays_function_record {
     khdays_function_pointer function;
 };
 #pragma pack(pop)
+/* runtime/core/window.c walks the .khfr$m records one sizeof after another through a mirrored local
+ * struct, which holds its size to a multiple of its alignment with an assert; this header is parsed
+ * into every rewritten file, whose type pass has no nested BinaryOp, so the check lives there. */
 
 /* A routine of the game's a native plugin may replace (references/emit.py routed): its name, the pointer every call
  * of it goes through, and its own body: in section .khrt$m (runtime/plugins/engine.c). */
@@ -69,6 +72,7 @@ struct khdays_route_record {
     void *unused; /* 32 bytes: whatever alignment the linker gives the section, no record straddles its padding */
 };
 #pragma pack(pop)
+/* As above for .khrt$m: runtime/plugins/engine.c mirrors it locally and asserts its size there. */
 
 /* A member's offset, without <stddef.h> (whose size_t is not the game's). */
 #define KHDAYS_OFFSETOF(type, member) ((khdays_ref)(unsigned long long)&(((type *)0)->member))

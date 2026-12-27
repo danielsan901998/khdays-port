@@ -40,6 +40,9 @@ struct khdays_data_init {
     int module;
 };
 #pragma pack(pop)
+/* runtime/core/data_init.c walks the .khdi$m records one sizeof after another between its two
+ * markers, and holds their size to a multiple of its alignment with an assert of its own (this
+ * header is parsed into every rewritten file, whose type pass has no nested BinaryOp). */
 
 #if defined(_WIN32)
 #pragma section(".khdi$m", read, write)

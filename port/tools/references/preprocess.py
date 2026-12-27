@@ -61,6 +61,18 @@ INT64 = re.compile(r"\b__int64\b")
 # C's own calling convention, written out (prepare.py's C of the decomp's
 # C++); any other one is no ISO C, and stops the parser
 CDECL = re.compile(r"\b__cdecl\b")
+# The DS was a 32-bit machine, so on the game's side `long` never means the host's long:
+# nitro/types.h keeps u32/s32 as int off mwcc for exactly this reason ("which stays 32 bits
+# on a 64-bit host") and layout.py models every DS word at four bytes. On Windows (LLP64)
+# sizeof(long)==4 hides the difference; on Linux (LP64) it is eight, and anything that steps
+# by sizeof(type) then reads the wrong storage -- above all the hand-inlined APCS varargs
+# macros: Text_VSNPrintf_2/Wide's va_arg advances one four-byte slot per argument as on the
+# DS, so an eight-byte long desynchronises every argument after it (the camp menu's status
+# values came out as garbage). Map bare long to int here, once, for both hosts; `long long`
+# (u64/s64) stays: eight bytes and two varargs slots everywhere, as on the DS.
+LONG_LONG = re.compile(r"\blong\s+long\b")
+UNSIGNED_LONG = re.compile(r"\bunsigned\s+long\b")
+BARE_LONG = re.compile(r"\blong\b")
 # GCC/Clang's attributes (the mwcc heritage's alignment hints): on Windows compat/decomp_compat.h
 # defines them away before the preprocessor writes them out; elsewhere they are stripped here, so
 # what the parser sees is the same dialect on both platforms. The parentheses nest (`aligned(32)`
@@ -95,6 +107,15 @@ def _strip_attributes(text: str) -> str:
     return "".join(out)
 
 
+def _ds_word_widths(text: str) -> str:
+    """Bare `long`/`unsigned long` as the DS's 32-bit words (see LONG_LONG above); `long long`
+    is kept whole -- its two words must not become two ints for the layout pass either."""
+    text = LONG_LONG.sub("\x00ll\x00", text)
+    text = UNSIGNED_LONG.sub("unsigned int", text)
+    text = BARE_LONG.sub("int", text)
+    return text.replace("\x00ll\x00", "long long")
+
+
 def iso_dialect(text: str) -> str:
     """The preprocessor's dialect in the text mapped to ISO C for the parser."""
     text = PRAGMA.sub("", text)
@@ -102,7 +123,7 @@ def iso_dialect(text: str) -> str:
     text = _strip_attributes(text)
     text = INLINE.sub("inline", text)
     text = CDECL.sub("", text)
-    return INT64.sub("long long", text)
+    return _ds_word_widths(INT64.sub("long long", text))
 
 
 class PreprocessError(Exception):

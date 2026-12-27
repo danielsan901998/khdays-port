@@ -103,6 +103,10 @@ typedef struct {
     void *body;
     void *unused;
 } RouteRecord;
+/* As in runtime/core/window.c: the walk steps one sizeof after another, contiguous only while
+ * each record packs to a multiple of its alignment. */
+_Static_assert(sizeof(RouteRecord) % 8 == 0,
+               ".khrt$m records must pack one sizeof apart: route_named() walks them contiguously");
 
 #if defined(_WIN32)
 #pragma section(".khrt$a", read)

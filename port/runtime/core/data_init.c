@@ -1,7 +1,9 @@
 /* Copies the game's native data initializers into DS memory when their
  * module is loaded (see KHDAYS_DATA_INIT in compat/decomp_compat.h). The
  * entries are grouped by the linker between these two markers, in section
- * order ($a < $m < $z); it may pad between them with zeros, which is skipped. */
+ * order ($a < $m < $z); zero-filled padding can only fall on record boundaries
+ * while each record's size is a multiple of its alignment -- held to by the assert below,
+ * so the walk never lands mid-record. */
 #include "../../compat/decomp_compat.h"
 #include "runtime.h"
 #include "window.h"
@@ -21,6 +23,11 @@ __attribute__((used, section(".khdi$z"), aligned(8))) static struct khdays_data_
 #endif
 
 void khdays_overlay_started(int id);
+
+/* The walk below steps one sizeof after another: the records pack contiguously (no padding a
+ * stride would land mid-record in) only while each record's size is a multiple of its alignment. */
+_Static_assert(sizeof(struct khdays_data_init) % 8 == 0,
+               ".khdi$m records must pack one sizeof apart: data_init() walks them contiguously");
 
 void khdays_data_init(int module)
 {
